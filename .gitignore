@@ -1,0 +1,31 @@
+# ==================== Electron 运行时大体积二进制（换机通过 npm install / Electron 绿色壳还原） ====================
+/*.exe
+/*.dll
+/*.pak
+/*.bin
+/*.dat
+/locales/
+/LICENSE
+/LICENSES.chromium.html
+/version
+/vk_swiftshader_icd.json
+/resources/default_app.asar
+
+# ==================== 依赖与打包产物 ====================
+node_modules/
+resources/app/node_modules/
+dist-team/
+dist/
+*.zip
+*.tar.gz
+
+# ==================== 敏感配置、授权密钥与个人数据（严禁提交到 GitHub） ====================
+orbit-server/data/
+resources/app/team-config.json
+*.vbak
+*.log
+*.bak
+.env
+.env.*
+.DS_Store
+Thumbs.db

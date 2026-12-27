@@ -1,0 +1,1192 @@
+const { ipcRenderer } = require('electron');
+
+// 最近一次用户输入的凭据缓存（应对 SPA 登录成功后立刻卸载 DOM 或两步登录跨页）
+let lastTypedUsername = '';
+let lastTypedPassword = '';
+let lastCapturedSignature = '';
+let lastCaptureTime = 0;
+
+function rememberOriginUsername(user) {
+  if (!user) return;
+  lastTypedUsername = user;
+  try {
+    window.sessionStorage.setItem('__vb_last_user', user);
+  } catch {}
+}
+
+function getRememberedOriginUsername() {
+  if (lastTypedUsername) return lastTypedUsername;
+  try {
+    return window.sessionStorage.getItem('__vb_last_user') || '';
+  } catch {
+    return '';
+  }
+}
+
+function isVisible(el) {
+  if (!el) return false;
+  const win = (el.ownerDocument && el.ownerDocument.defaultView) || window;
+  const style = win.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+    return false;
+  }
+  const rect = el.getBoundingClientRect();
+  return rect.width > 0 && rect.height > 0;
+}
+
+function getAllInputs(root = document, { scanShadow = false } = {}) {
+  const inputs = [];
+  const visited = new Set();
+  let shadowScanBudget = 2500;
+
+  const collect = (node, allowShadow) => {
+    if (!node || visited.has(node)) return;
+    visited.add(node);
+    if (node.querySelectorAll) {
+      node.querySelectorAll('input').forEach((inp) => inputs.push(inp));
+      // 支持同源 iframe 与传统 frameset/frame（堡垒机资产连接弹窗常位于多层 iframe/frame 内）
+      node.querySelectorAll('iframe, frame').forEach((frame) => {
+        try {
+          if (frame.contentDocument) collect(frame.contentDocument, allowShadow);
+        } catch {}
+      });
+      // 仅在必要时按需探测 Shadow DOM，避免大型页面每次全量 querySelectorAll('*') 造成卡顿
+      if (allowShadow && shadowScanBudget > 0 && typeof document.createTreeWalker === 'function') {
+        try {
+          const walker = (node.ownerDocument || document).createTreeWalker(node, NodeFilter.SHOW_ELEMENT);
+          let cur = walker.nextNode();
+          while (cur && shadowScanBudget > 0) {
+            shadowScanBudget--;
+            if (cur.shadowRoot) collect(cur.shadowRoot, true);
+            cur = walker.nextNode();
+          }
+        } catch {}
+      }
+    }
+  };
+
+  collect(root, scanShadow);
+  return inputs;
+}
+
+function getFieldMeta(input) {
+  let labelText = '';
+  try {
+    if (input.id && input.ownerDocument) {
+      const lbl = input.ownerDocument.querySelector(`label[for="${CSS.escape(input.id)}"]`);
+      if (lbl) labelText = lbl.innerText || '';
+    }
+    // 兼容传统表格布局 <td>密码：</td><td><input/></td> 或相邻 span/label 文本
+    if (!labelText) {
+      const td = input.closest('td');
+      if (td && td.previousElementSibling) {
+        labelText = (td.previousElementSibling.innerText || '').trim().slice(0, 60);
+      }
+    }
+    if (!labelText && input.previousElementSibling) {
+      labelText = (input.previousElementSibling.innerText || '').trim().slice(0, 60);
+    }
+    if (!labelText && input.parentElement && input.parentElement.previousElementSibling) {
+      const prev = input.parentElement.previousElementSibling;
+      if (prev.tagName && !['INPUT', 'FORM', 'TABLE'].includes(prev.tagName)) {
+        labelText = (prev.innerText || '').trim().slice(0, 60);
+      }
+    }
+    if (!labelText) {
+      const parentLabel = input.closest('label, .el-form-item, .ant-form-item, .form-group, tr, li');
+      if (parentLabel) labelText = (parentLabel.innerText || '').slice(0, 80);
+    }
+  } catch {}
+  return [
+    input.name,
+    input.id,
+    input.autocomplete,
+    input.placeholder,
+    input.getAttribute('aria-label'),
+    input.className,
+    labelText
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+}
+
+// 识别真实 password 框，以及国产堡垒机常见的“伪装成 text 的密码框”和“readonly 防自动填充锁密码框”
+function isPasswordLikeField(input, { allowReadOnlyUnlock = false } = {}) {
+  if (!input || input.disabled) return false;
+  if (input.readOnly) {
+    // 部分堡垒机给密码框设 readonly，并在 focus 时才解除 readonly
+    const isRealPw = (input.type || '').toLowerCase() === 'password';
+    if (!allowReadOnlyUnlock || !isRealPw) return false;
+  }
+  if (!isVisible(input) || isOtpOrCaptchaField(input)) return false;
+  const type = (input.type || 'text').toLowerCase();
+  if (type === 'password') return true;
+  if (!['text', ''].includes(type)) return false;
+  try {
+    const win = (input.ownerDocument && input.ownerDocument.defaultView) || window;
+    const style = win.getComputedStyle(input);
+    const sec = style.getPropertyValue('-webkit-text-security') || style.webkitTextSecurity || '';
+    if (sec && sec !== 'none') return true;
+  } catch {}
+  const meta = getFieldMeta(input);
+  if (/search|query|keyword|检索|搜索|地址|名称|类型/.test(meta)) return false;
+  return /\b(password|passwd|pwd|pass)\b|密码|口令/.test(meta);
+}
+
+// 精准识别验证码 / MFA / OTP / 动态口令框，避免误把验证码当成密码保存或填充
+function isOtpOrCaptchaField(input) {
+  if (!input) return false;
+  const ac = (input.autocomplete || '').toLowerCase();
+  if (ac === 'one-time-code') return true;
+  const meta = getFieldMeta(input);
+  if (
+    /\b(otp|mfa|totp|2fa|captcha|vcode|smscode|verifycode|authcode|token|pin)\b|验证码|动态口令|动态码|校验码|短信码|安全码|二次认证|双因素|谷歌验证|令牌/.test(
+      meta
+    )
+  ) {
+    return true;
+  }
+  const maxLen = input.maxLength;
+  if (maxLen >= 4 && maxLen <= 8 && (input.inputMode === 'numeric' || /code|verify|otp/.test(meta))) {
+    return true;
+  }
+  return false;
+}
+
+function scoreUsernameCandidate(input) {
+  if (!input || input.disabled || input.readOnly) return -100;
+  const type = (input.type || 'text').toLowerCase();
+  if (!['text', 'email', 'tel', ''].includes(type)) return -100;
+  if (!isVisible(input)) return -50;
+  if (isPasswordLikeField(input)) return -100;
+
+  const meta = getFieldMeta(input);
+
+  // 排除搜索框、验证码框、资产列表过滤框
+  if (/search|query|keyword|captcha|vcode|verify|sms|otp|code|校验|验证|搜索|检索|地址或名称/.test(meta)) {
+    return -80;
+  }
+
+  let score = 10;
+  if (type === 'email') score += 40;
+  if (type === 'tel') score += 20;
+  if (/username|user|account|login|email|mail|phone|mobile|账号|帐号|用户名|邮箱|手机|通行证/.test(meta)) {
+    score += 35;
+  }
+  if (/username|email/.test(input.autocomplete || '')) {
+    score += 30;
+  }
+  return score;
+}
+
+function getDeepActiveElement(doc = document) {
+  try {
+    let active = doc.activeElement;
+    while (active && (active.tagName === 'IFRAME' || active.tagName === 'FRAME')) {
+      if (!active.contentDocument) break;
+      active = active.contentDocument.activeElement;
+    }
+    return active;
+  } catch {
+    return null;
+  }
+}
+
+function findLoginFields(preferredScope = null, { deepShadow = false } = {}) {
+  const scopeRoot = preferredScope || document;
+  let allInputs = getAllInputs(scopeRoot, { scanShadow: false });
+  let passwordInputs = allInputs.filter((el) => isPasswordLikeField(el, { allowReadOnlyUnlock: deepShadow }));
+  // 常规 DOM 未找到密码框且显式需要深度探测（如填充指令）时再扫描 Shadow DOM
+  if (passwordInputs.length === 0 && deepShadow) {
+    allInputs = getAllInputs(scopeRoot, { scanShadow: true });
+    passwordInputs = allInputs.filter((el) => isPasswordLikeField(el, { allowReadOnlyUnlock: true }));
+  }
+
+  // 优先选择有值的或最后一个可见密码框（堡垒机弹窗往往后插入 DOM）
+  let passwordInput =
+    passwordInputs.slice().reverse().find((el) => el.value && el.value.length > 0) ||
+    passwordInputs[passwordInputs.length - 1] ||
+    null;
+  let usernameInput = null;
+
+  if (passwordInput) {
+    const scope =
+      passwordInput.form ||
+      passwordInput.closest('form, [role="dialog"], .el-dialog, .ant-modal, .modal, .dialog, .window, .panel, table, main, section') ||
+      passwordInput.ownerDocument ||
+      document;
+    const scopeInputs = Array.from(scope.querySelectorAll('input'));
+    const pwIdx = scopeInputs.indexOf(passwordInput);
+
+    let bestScore = -1;
+    const candidates = pwIdx > 0 ? scopeInputs.slice(0, pwIdx) : scopeInputs;
+    for (const inp of candidates) {
+      if (inp === passwordInput || isOtpOrCaptchaField(inp)) continue;
+      const s = scoreUsernameCandidate(inp);
+      if (s > bestScore) {
+        bestScore = s;
+        usernameInput = inp;
+      }
+    }
+  }
+
+  if (!usernameInput) {
+    let bestScore = 15;
+    for (const inp of allInputs) {
+      if (inp === passwordInput || isOtpOrCaptchaField(inp)) continue;
+      const s = scoreUsernameCandidate(inp);
+      if (s > bestScore) {
+        bestScore = s;
+        usernameInput = inp;
+      }
+    }
+  }
+
+  // 兜底：若用户已主动点击聚焦了弹窗里的某个输入框，按“当前聚焦框 + 相邻下一个可见框”成对识别
+  if (!passwordInput && !usernameInput) {
+    const active = getDeepActiveElement(document);
+    if (active && active.tagName === 'INPUT' && !active.disabled && !active.readOnly && isVisible(active)) {
+      const visibleList = allInputs.filter(
+        (el) => !el.disabled && !el.readOnly && isVisible(el) && ['text', 'password', 'email', 'tel', ''].includes((el.type || 'text').toLowerCase())
+      );
+      const idx = visibleList.indexOf(active);
+      if (idx !== -1) {
+        usernameInput = active;
+        if (visibleList[idx + 1]) {
+          passwordInput = visibleList[idx + 1];
+          passwordInputs = [passwordInput];
+        }
+      }
+    }
+  }
+
+  return { usernameInput, passwordInput, passwordInputs, passwordCount: passwordInputs.length };
+}
+
+function setNativeValue(el, value, { dispatchBlur = false } = {}) {
+  if (!el) return;
+  const strVal = String(value ?? '');
+  const doc = el.ownerDocument || document;
+  const win = doc.defaultView || window;
+
+  // 若堡垒机对密码框加了防自动填充的 readonly 锁，先解除再聚焦
+  const wasReadOnly = Boolean(el.readOnly);
+  if (wasReadOnly && (el.type || '').toLowerCase() === 'password') {
+    try {
+      el.removeAttribute('readonly');
+      el.readOnly = false;
+    } catch {}
+  }
+
+  el.focus();
+
+  // 关键兼容（圣博润等国产堡垒机双框切换机制 EncryptedPwd.js）：
+  // focus 假框时，页面 JS 会隐藏假框并 show()+focus() 真正的密码框；此时必须改写当前真正获得焦点的可见 input！
+  let target = el;
+  try {
+    const active = doc.activeElement;
+    if (
+      active &&
+      active !== el &&
+      active.tagName === 'INPUT' &&
+      !active.disabled &&
+      isVisible(active) &&
+      (!isVisible(el) || (active.type || '').toLowerCase() === 'password')
+    ) {
+      target = active;
+      if (target.readOnly && (target.type || '').toLowerCase() === 'password') {
+        target.removeAttribute('readonly');
+        target.readOnly = false;
+      }
+    }
+  } catch {}
+
+  const lastValue = target.value;
+
+  // 1. 优先走浏览器原生 execCommand('insertText') 真实输入管道（100% 兼容堡垒机、Vue、React、ExtJS）
+  let usedExecCmd = false;
+  try {
+    if (typeof target.select === 'function') {
+      target.select();
+    } else if (typeof target.setSelectionRange === 'function') {
+      target.setSelectionRange(0, String(target.value || '').length);
+    }
+    if (typeof doc.execCommand === 'function') {
+      doc.execCommand('delete', false);
+      if (strVal.length > 0) {
+        doc.execCommand('insertText', false, strVal);
+      }
+      if (target.value === strVal) {
+        usedExecCmd = true;
+      }
+    }
+  } catch {}
+
+  // 2. 若原生输入管道未生效（或值不完全一致），回退使用原生 setter + _valueTracker
+  if (!usedExecCmd) {
+    const proto = Object.getPrototypeOf(target);
+    const desc =
+      Object.getOwnPropertyDescriptor(proto, 'value') ||
+      Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value');
+
+    if (desc && desc.set) {
+      desc.set.call(target, strVal);
+    } else {
+      target.value = strVal;
+    }
+    const tracker = target._valueTracker;
+    if (tracker) {
+      tracker.setValue(lastValue);
+    }
+  }
+
+  // 3. 补发完整事件链（圣博润 EncryptedPwd.js 在 blur 时将真密码写入隐藏提交域 #pwd）
+  const EventCtor = win.Event || Event;
+  if (!usedExecCmd) {
+    target.dispatchEvent(new EventCtor('input', { bubbles: true, composed: true }));
+  }
+  target.dispatchEvent(new EventCtor('change', { bubbles: true, composed: true }));
+  if (dispatchBlur) {
+    try {
+      target.blur();
+    } catch {}
+    target.dispatchEvent(new EventCtor('blur', { bubbles: false }));
+  }
+  return target;
+}
+
+function highlightFilled(el) {
+  if (!el) return;
+  const origShadow = el.style.boxShadow;
+  const origTransition = el.style.transition;
+  el.style.transition = 'box-shadow 0.25s ease';
+  el.style.boxShadow = '0 0 0 2px #3b82f6, 0 0 12px rgba(59,130,246,0.45)';
+  setTimeout(() => {
+    el.style.boxShadow = origShadow;
+    el.style.transition = origTransition;
+  }, 900);
+}
+
+function trySubmitForm(passwordInput, usernameInput) {
+  const anchor = passwordInput || usernameInput;
+  if (!anchor) return false;
+  const form = anchor.form || anchor.closest('form');
+  if (form) {
+    const submitBtn = form.querySelector(
+      'button[type="submit"], input[type="submit"], button:not([type="button"]):not([type="reset"])'
+    );
+    if (submitBtn && isVisible(submitBtn) && !submitBtn.disabled) {
+      submitBtn.click();
+      return true;
+    }
+    if (typeof form.requestSubmit === 'function') {
+      form.requestSubmit();
+      return true;
+    }
+  }
+
+  // 兜底：在密码框发送回车键
+  anchor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+  anchor.dispatchEvent(new KeyboardEvent('keypress', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+  anchor.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+  return true;
+}
+
+function reportFormStatus() {
+  const { usernameInput, passwordInput } = findLoginFields();
+  ipcRenderer.sendToHost('vault:form-status', {
+    hasPasswordField: Boolean(passwordInput),
+    hasUsernameField: Boolean(usernameInput),
+    url: window.location.href
+  });
+}
+
+function isMaskedPlaceholderPassword(val) {
+  const s = String(val || '').trim();
+  return s.length >= 4 && /^[*•●·\u2022\u25CF\u00B7]+$/.test(s);
+}
+
+function emitCapturedCredentials() {
+  const { usernameInput, passwordInput } = findLoginFields();
+  const username =
+    (usernameInput && usernameInput.value ? usernameInput.value.trim() : '') || getRememberedOriginUsername();
+  const domPw = passwordInput && passwordInput.value ? passwordInput.value : '';
+  const password = !isMaskedPlaceholderPassword(domPw) && domPw ? domPw : lastTypedPassword;
+
+  if (!password || password.length < 1 || isMaskedPlaceholderPassword(password)) return;
+
+  const sig = `${window.location.hostname}|${username}|${password}`;
+  const now = Date.now();
+  if (sig === lastCapturedSignature && now - lastCaptureTime < 4000) return;
+
+  lastCapturedSignature = sig;
+  lastCaptureTime = now;
+
+  ipcRenderer.sendToHost('vault:credentials-captured', {
+    url: window.location.href,
+    title: document.title || window.location.hostname,
+    username,
+    password
+  });
+}
+
+function attachListenersToDoc(doc) {
+  if (!doc || doc.__vbListenersAttached) return;
+  doc.__vbListenersAttached = true;
+
+  // 点击网页内部时通知宿主自动收起顶部下拉弹窗（账号列表/历史/书签/盾牌等）
+  doc.addEventListener(
+    'mousedown',
+    () => {
+      ipcRenderer.sendToHost('vault:webview-mousedown');
+    },
+    true
+  );
+
+  // 解除堡垒机/政务系统对密码框的禁止粘贴限制（允许自由 Ctrl+V 与右键粘贴）
+  doc.addEventListener(
+    'paste',
+    (e) => {
+      const target = e.target;
+      if (!target || (target.tagName !== 'INPUT' && target.tagName !== 'TEXTAREA')) return;
+      if (target.disabled || target.readOnly) return;
+      try {
+        if (target.hasAttribute('onpaste')) target.removeAttribute('onpaste');
+        if (typeof target.onpaste === 'function') target.onpaste = null;
+      } catch {}
+      // 对密码框阻止页面后续恶意监听器拦截粘贴，保证粘贴 100% 成功
+      if (target.tagName === 'INPUT' && ((target.type || '').toLowerCase() === 'password' || isPasswordLikeField(target))) {
+        const text = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
+        if (text) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          const cur = String(target.value || '');
+          const start = typeof target.selectionStart === 'number' ? target.selectionStart : cur.length;
+          const end = typeof target.selectionEnd === 'number' ? target.selectionEnd : cur.length;
+          const nextVal = cur.slice(0, start) + text + cur.slice(end);
+          setNativeValue(target, nextVal);
+          try {
+            const pos = start + text.length;
+            target.setSelectionRange(pos, pos);
+          } catch {}
+        }
+      }
+    },
+    true
+  );
+
+  // 监听用户输入，实时记录最新的账号和密码（自动忽略验证码/MFA框）
+  doc.addEventListener(
+    'input',
+    (e) => {
+      const target = e.target;
+      if (!target || target.tagName !== 'INPUT') return;
+      if (isOtpOrCaptchaField(target)) return;
+      const type = (target.type || 'text').toLowerCase();
+      if (type === 'password' || isPasswordLikeField(target)) {
+        if (target.value && !isMaskedPlaceholderPassword(target.value)) lastTypedPassword = target.value;
+      } else if (['text', 'email', 'tel', ''].includes(type)) {
+        if (scoreUsernameCandidate(target) > 10 && target.value.trim()) {
+          rememberOriginUsername(target.value.trim());
+        }
+      }
+    },
+    true
+  );
+
+  // 监听原生表单提交
+  doc.addEventListener(
+    'submit',
+    () => {
+      emitCapturedCredentials();
+    },
+    true
+  );
+
+  // 监听密码框按回车
+  doc.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT') {
+        if (isOtpOrCaptchaField(e.target)) return;
+        if ((e.target.type || '').toLowerCase() === 'password' || lastTypedPassword) {
+          emitCapturedCredentials();
+        }
+      }
+    },
+    true
+  );
+
+  // 监听 SPA 登录 / 注册 / 堡垒机服务器连接按钮点击
+  doc.addEventListener(
+    'click',
+    (e) => {
+      if (!lastTypedPassword) return;
+      const btn =
+        e.target && e.target.closest
+          ? e.target.closest(
+              'button, input[type="submit"], [role="button"], a, .el-button, .ant-btn, [class*="btn"], [class*="submit"]'
+            )
+          : null;
+      if (!btn) return;
+      const text = (btn.innerText || btn.value || btn.getAttribute('aria-label') || '').trim().toLowerCase();
+      if (
+        btn.type === 'submit' ||
+        /登录|登陆|立即登录|注册|立即注册|创建账号|连接|链接|打开|确认|确定|提交|保存|进入|继续|下一步|访问|验证|sign in|sign up|register|log in|login|connect|open|submit|confirm|ok|next|ssh|rdp/.test(
+          text
+        )
+      ) {
+        emitCapturedCredentials();
+      }
+    },
+    true
+  );
+
+  // 支持 Ctrl + 鼠标滚轮缩放当前网页
+  doc.addEventListener(
+    'wheel',
+    (e) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      ipcRenderer.sendToHost('vault:wheel-zoom', { delta: e.deltaY < 0 ? 0.1 : -0.1 });
+    },
+    { passive: false, capture: true }
+  );
+}
+
+function attachAllFrameListeners(rootDoc = document, visited = new Set()) {
+  if (!rootDoc || visited.has(rootDoc)) return;
+  visited.add(rootDoc);
+  attachListenersToDoc(rootDoc);
+  rootDoc.querySelectorAll('iframe, frame').forEach((frame) => {
+    try {
+      if (frame.contentDocument) attachAllFrameListeners(frame.contentDocument, visited);
+    } catch {}
+    if (!frame.__vbLoadHooked) {
+      frame.__vbLoadHooked = true;
+      frame.addEventListener('load', () => {
+        try {
+          if (frame.contentDocument) attachAllFrameListeners(frame.contentDocument);
+        } catch {}
+      });
+    }
+  });
+}
+
+attachAllFrameListeners();
+
+// 页面卸载/跳转前兜底上报
+window.addEventListener('pagehide', () => {
+  if (lastTypedPassword) {
+    emitCapturedCredentials();
+  }
+});
+
+// 接收宿主浏览器的填充指令（支持注册页多个密码框同时填充）
+ipcRenderer.on('vault:fill', (_, payload) => {
+  const { username, password, autoSubmit, fillAllPasswords } = payload || {};
+  const { usernameInput, passwordInput, passwordInputs } = findLoginFields(null, { deepShadow: true });
+
+  let filledAny = false;
+  let actualUserEl = usernameInput;
+  let actualPwEl = passwordInput;
+  if (usernameInput && username) {
+    actualUserEl = setNativeValue(usernameInput, username, { dispatchBlur: true }) || usernameInput;
+    highlightFilled(actualUserEl);
+    lastTypedUsername = username;
+    filledAny = true;
+  }
+  if (password) {
+    const targets = fillAllPasswords && passwordInputs && passwordInputs.length > 0 ? passwordInputs : passwordInput ? [passwordInput] : [];
+    for (const pwEl of targets) {
+      actualPwEl = setNativeValue(pwEl, password, { dispatchBlur: true }) || pwEl;
+      highlightFilled(actualPwEl);
+      filledAny = true;
+    }
+    if (targets.length > 0) lastTypedPassword = password;
+  }
+
+  ipcRenderer.sendToHost('vault:fill-result', {
+    filled: filledAny,
+    filledUsername: Boolean(actualUserEl && username),
+    filledPassword: Boolean(actualPwEl && password)
+  });
+
+  if (filledAny && autoSubmit) {
+    setTimeout(() => trySubmitForm(actualPwEl, actualUserEl), 180);
+  }
+});
+
+// 接收宿主浏览器的 2FA / TOTP 6 位动态验证码填充指令（兼容单框与 6 格分段框）
+ipcRenderer.on('vault:fill-totp', (_, payload) => {
+  const code = String((payload && payload.code) || '').trim();
+  if (!code) return;
+  const allInputs = getAllInputs(document, { scanShadow: true }).filter(
+    (el) => !el.disabled && !el.readOnly && isVisible(el)
+  );
+
+  // 1. 检测 6 格分段 OTP 输入框（每个 maxLength === 1）
+  const singleCharInputs = allInputs.filter(
+    (el) =>
+      ['text', 'tel', 'number', ''].includes((el.type || 'text').toLowerCase()) &&
+      el.maxLength === 1
+  );
+  if (singleCharInputs.length >= code.length) {
+    for (let i = 0; i < code.length; i++) {
+      setNativeValue(singleCharInputs[i], code[i]);
+      highlightFilled(singleCharInputs[i]);
+    }
+    ipcRenderer.sendToHost('vault:totp-fill-result', { filled: true, code });
+    return;
+  }
+
+  // 2. 优先匹配当前聚焦的“可输入”框（严格排除 button/submit/checkbox 等非文本控件），其次匹配 OTP/验证码框
+  const editableTotpTypes = new Set(['text', 'tel', 'number', 'password', 'search', '']);
+  const isEditableTotpInput = (el) =>
+    Boolean(
+      el &&
+        el.tagName === 'INPUT' &&
+        !el.disabled &&
+        !el.readOnly &&
+        isVisible(el) &&
+        editableTotpTypes.has((el.type || 'text').toLowerCase())
+    );
+  const editableInputs = allInputs.filter(isEditableTotpInput);
+
+  const active = document.activeElement;
+  let target = isEditableTotpInput(active) ? active : null;
+
+  if (!target) {
+    target = editableInputs.find((el) => isOtpOrCaptchaField(el)) || null;
+  }
+  if (!target) {
+    target =
+      editableInputs.find((el) =>
+        ['text', 'tel', 'number', ''].includes((el.type || 'text').toLowerCase())
+      ) ||
+      editableInputs.find((el) => (el.type || '').toLowerCase() === 'password') ||
+      null;
+  }
+
+  if (target) {
+    setNativeValue(target, code);
+    highlightFilled(target);
+    ipcRenderer.sendToHost('vault:totp-fill-result', { filled: true, code });
+  } else {
+    ipcRenderer.sendToHost('vault:totp-fill-result', { filled: false, code });
+  }
+});
+
+// 定时/DOM变化汇报页面是否含登录框（防抖节流，避免复杂 SPA 频繁全量扫描）
+let reportTimer = null;
+let frameHookTimer = null;
+function scheduleReport() {
+  clearTimeout(reportTimer);
+  reportTimer = setTimeout(reportFormStatus, 450);
+}
+
+function scheduleFrameHook() {
+  if (frameHookTimer) return;
+  frameHookTimer = setTimeout(() => {
+    frameHookTimer = null;
+    attachAllFrameListeners();
+  }, 600);
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  attachAllFrameListeners();
+  scheduleReport();
+  const observer = new MutationObserver(() => {
+    scheduleFrameHook();
+    scheduleReport();
+  });
+  if (document.body) {
+    observer.observe(document.body, { childList: true, subtree: true });
+  }
+});
+window.addEventListener('load', scheduleReport);
+
+// 双击大图或 Alt+点击图片时唤醒毛玻璃图片查看器
+function resolveImgSrc(target) {
+  if (!target || target.tagName !== 'IMG') return '';
+  return target.currentSrc || target.src || '';
+}
+
+document.addEventListener(
+  'dblclick',
+  (e) => {
+    const img = e.target && e.target.closest ? e.target.closest('img') : null;
+    if (!img) return;
+    const rect = img.getBoundingClientRect();
+    if (rect.width >= 160 || rect.height >= 160) {
+      const src = resolveImgSrc(img);
+      if (src) {
+        e.preventDefault();
+        e.stopPropagation();
+        ipcRenderer.sendToHost('vault:open-image', { src });
+      }
+    }
+  },
+  true
+);
+
+document.addEventListener(
+  'click',
+  (e) => {
+    if (!e.altKey) return;
+    const img = e.target && e.target.closest ? e.target.closest('img') : null;
+    if (!img) return;
+    const src = resolveImgSrc(img);
+    if (src) {
+      e.preventDefault();
+      e.stopPropagation();
+      ipcRenderer.sendToHost('vault:open-image', { src });
+    }
+  },
+  true
+);
+
+
+// ==================== 1. Shift + 点击链接触发 Peek 毛玻璃小窗预览 ====================
+document.addEventListener(
+  'click',
+  (e) => {
+    if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.button !== 0) return;
+    const link = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+    if (!link) return;
+    const href = link.href;
+    if (!href || !/^https?:\/\//i.test(href)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ipcRenderer.sendToHost('vault:peek-link', { url: href });
+  },
+  true
+);
+
+// ==================== 2. 沉浸式阅读模式：安全结构化正文提取 ====================
+function findBestArticleContainer() {
+  const selectors = [
+    'article',
+    '[role="main"] article',
+    '.markdown-body',
+    '.rich_media_content',
+    '.article-content',
+    '.post-content',
+    '.entry-content',
+    '.article_content',
+    'main',
+    '[role="main"]',
+    '#content',
+    '.content'
+  ];
+  for (const sel of selectors) {
+    const el = document.querySelector(sel);
+    if (el && (el.innerText || '').trim().length > 260) {
+      return el;
+    }
+  }
+  // 兜底：按包含 <p> 段落总字数打分找正文容器
+  let bestEl = document.body;
+  let bestScore = 0;
+  const candidates = document.querySelectorAll('div, section, main, article');
+  let checked = 0;
+  for (const el of candidates) {
+    if (++checked > 600) break;
+    const cls = `${el.className || ''} ${el.id || ''}`.toLowerCase();
+    if (/sidebar|comment|footer|header|nav|menu|recommend|related|advert|banner/.test(cls)) continue;
+    const ps = el.querySelectorAll(':scope > p, :scope > div > p');
+    if (ps.length < 2) continue;
+    let score = 0;
+    for (const p of ps) score += (p.innerText || '').trim().length;
+    if (score > bestScore) {
+      bestScore = score;
+      bestEl = el;
+    }
+  }
+  return bestEl || document.body;
+}
+
+function extractReaderPayload() {
+  const container = findBestArticleContainer();
+  const title =
+    (document.querySelector('h1')?.innerText || '').trim() ||
+    document.title ||
+    window.location.hostname;
+  const byline =
+    (document.querySelector('[rel="author"], .author, .byline, meta[name="author"]')?.getAttribute('content') ||
+      document.querySelector('[rel="author"], .author, .byline')?.innerText ||
+      '').trim().slice(0, 80);
+
+  const blocks = [];
+  const mdLines = [`# ${title}`, ''];
+  if (byline) {
+    mdLines.push(`> 作者：${byline} · 来源：${window.location.href}`, '');
+  } else {
+    mdLines.push(`> 来源：${window.location.href}`, '');
+  }
+
+  const seenText = new Set();
+  const pushBlock = (type, text, extra = {}) => {
+    const clean = String(text || '').replace(/\s+\n/g, '\n').trim();
+    if (!clean && type !== 'img') return;
+    if (type !== 'img') {
+      if (clean.length < 2 || seenText.has(clean)) return;
+      seenText.add(clean);
+    }
+    blocks.push({ type, text: clean, ...extra });
+  };
+
+  const nodes = container.querySelectorAll('h1, h2, h3, h4, p, blockquote, pre, ul, ol, img');
+  for (const node of nodes) {
+    if (blocks.length >= 240) break;
+    if (node.closest('nav, aside, footer, header, form, [class*="comment"], [class*="recommend"], [class*="advert"]')) {
+      continue;
+    }
+    const tag = node.tagName.toLowerCase();
+    if (tag === 'img') {
+      const src = node.currentSrc || node.src || '';
+      const rect = node.getBoundingClientRect();
+      if (src && /^https?:|^data:image\//i.test(src) && (rect.width >= 180 || node.naturalWidth >= 180)) {
+        const alt = (node.alt || '').trim();
+        pushBlock('img', '', { src, alt });
+        mdLines.push(`![${alt}](${src})`, '');
+      }
+      continue;
+    }
+    if (tag === 'pre') {
+      const code = (node.innerText || '').trim();
+      if (code) {
+        pushBlock('code', code);
+        mdLines.push('```', code, '```', '');
+      }
+      continue;
+    }
+    if (tag === 'ul' || tag === 'ol') {
+      const items = Array.from(node.querySelectorAll(':scope > li'))
+        .map((li) => (li.innerText || '').trim())
+        .filter((t) => t.length > 0);
+      if (items.length > 0) {
+        pushBlock('list', items.join('\n'), { ordered: tag === 'ol', items });
+        items.forEach((it, idx) => mdLines.push(tag === 'ol' ? `${idx + 1}. ${it}` : `- ${it}`));
+        mdLines.push('');
+      }
+      continue;
+    }
+    if (node.closest('pre, ul, ol, blockquote') && tag === 'p') continue;
+    const text = (node.innerText || '').trim();
+    if (!text) continue;
+    if (tag === 'h1' && text === title) continue;
+    if (['h1', 'h2', 'h3', 'h4'].includes(tag)) {
+      const level = Number(tag[1]);
+      pushBlock('heading', text, { level });
+      mdLines.push(`${'#'.repeat(Math.min(4, level + 1))} ${text}`, '');
+    } else if (tag === 'blockquote') {
+      pushBlock('quote', text);
+      mdLines.push(`> ${text.replace(/\n/g, '\n> ')}`, '');
+    } else {
+      pushBlock('p', text);
+      mdLines.push(text, '');
+    }
+  }
+
+  return {
+    title,
+    byline,
+    url: window.location.href,
+    blocks,
+    markdown: mdLines.join('\n')
+  };
+}
+
+ipcRenderer.on('vault:extract-reader', () => {
+  try {
+    const payload = extractReaderPayload();
+    ipcRenderer.sendToHost('vault:reader-extracted', payload);
+  } catch (err) {
+    ipcRenderer.sendToHost('vault:reader-extracted', { error: err.message || '正文提取失败' });
+  }
+});
+
+// ==================== 3. 鼠标手势（右键拖动 + 毛玻璃悬浮气泡提示） ====================
+let gesturesEnabled = true;
+ipcRenderer.on('vault:set-gestures', (_, enabled) => {
+  gesturesEnabled = Boolean(enabled);
+});
+
+const GESTURE_MAP = {
+  L: { action: 'back', label: '← 后退' },
+  R: { action: 'forward', label: '→ 前进' },
+  U: { action: 'scroll-top', label: '↑ 回到顶部' },
+  D: { action: 'scroll-bottom', label: '↓ 滚到底部' },
+  DR: { action: 'close-tab', label: '↓→ 关闭标签页' },
+  UD: { action: 'reload', label: '↑↓ 刷新页面' },
+  DU: { action: 'reload', label: '↓↑ 刷新页面' }
+};
+
+let gTracking = false;
+let gActive = false;
+let gLastX = 0;
+let gLastY = 0;
+let gSeq = '';
+let gSuppressContextMenuUntil = 0;
+let gHudEl = null;
+
+function showGestureHud(text) {
+  if (!gHudEl) {
+    gHudEl = document.createElement('div');
+    gHudEl.style.cssText = [
+      'position:fixed',
+      'left:50%',
+      'top:50%',
+      'transform:translate(-50%,-50%)',
+      'z-index:2147483647',
+      'padding:12px 22px',
+      'border-radius:16px',
+      'background:rgba(15,23,42,0.78)',
+      'color:#f8fafc',
+      'font:600 15px/1.2 "Segoe UI","Microsoft YaHei",sans-serif',
+      'backdrop-filter:blur(16px)',
+      'border:1px solid rgba(255,255,255,0.18)',
+      'box-shadow:0 12px 32px rgba(0,0,0,0.35)',
+      'pointer-events:none',
+      'transition:opacity 0.12s ease'
+    ].join(';');
+    (document.body || document.documentElement).appendChild(gHudEl);
+  }
+  gHudEl.textContent = text;
+  gHudEl.style.opacity = '1';
+}
+
+function hideGestureHud() {
+  if (gHudEl) {
+    gHudEl.remove();
+    gHudEl = null;
+  }
+}
+
+window.addEventListener(
+  'mousedown',
+  (e) => {
+    if (!gesturesEnabled || e.button !== 2) return;
+    gTracking = true;
+    gActive = false;
+    gLastX = e.clientX;
+    gLastY = e.clientY;
+    gSeq = '';
+  },
+  true
+);
+
+window.addEventListener(
+  'mousemove',
+  (e) => {
+    if (!gTracking) return;
+    const dx = e.clientX - gLastX;
+    const dy = e.clientY - gLastY;
+    const dist = Math.hypot(dx, dy);
+    if (dist < 30) return;
+
+    const dir = Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'R' : 'L') : dy > 0 ? 'D' : 'U';
+    if (gSeq[gSeq.length - 1] !== dir && gSeq.length < 3) {
+      gSeq += dir;
+    }
+    gLastX = e.clientX;
+    gLastY = e.clientY;
+    gActive = true;
+
+    const info = GESTURE_MAP[gSeq];
+    showGestureHud(info ? info.label : `手势 ${gSeq}（未绑定）`);
+  },
+  true
+);
+
+window.addEventListener(
+  'mouseup',
+  (e) => {
+    if (!gTracking || e.button !== 2) return;
+    gTracking = false;
+    hideGestureHud();
+    if (!gActive) return;
+
+    gSuppressContextMenuUntil = Date.now() + 350;
+    const info = GESTURE_MAP[gSeq];
+    gActive = false;
+    gSeq = '';
+    if (!info) return;
+
+    if (info.action === 'scroll-top') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (info.action === 'scroll-bottom') {
+      window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' });
+    } else {
+      ipcRenderer.sendToHost('vault:mouse-gesture', { action: info.action });
+    }
+  },
+  true
+);
+
+window.addEventListener(
+  'contextmenu',
+  (e) => {
+    if (Date.now() < gSuppressContextMenuUntil) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  },
+  true
+);
+
+
+// ==================== 4. 网页元素橡皮擦 (Web Zap / Boost) ====================
+let zapperActive = false;
+let zapperBannerEl = null;
+let zapperHoverEl = null;
+let zapperOrigOutline = '';
+let zapperOrigBg = '';
+
+function applyZappedStyle(selectors) {
+  let styleEl = document.getElementById('__vb_zapped_css');
+  if (!Array.isArray(selectors) || selectors.length === 0) {
+    if (styleEl) styleEl.remove();
+    return;
+  }
+  if (!styleEl) {
+    styleEl = document.createElement('style');
+    styleEl.id = '__vb_zapped_css';
+    (document.head || document.documentElement).appendChild(styleEl);
+  }
+  const rules = selectors
+    .filter((s) => typeof s === 'string' && s.trim() && !s.includes('{') && !s.includes('}'))
+    .map((s) => `${s} { display: none !important; visibility: hidden !important; }`)
+    .join('\n');
+  styleEl.textContent = rules;
+}
+
+function buildSafeCssSelector(el) {
+  if (!el || el === document.body || el === document.documentElement) return '';
+  if (el.id && !/^\d/.test(el.id)) {
+    return `#${CSS.escape(el.id)}`;
+  }
+  const parts = [];
+  let cur = el;
+  let depth = 0;
+  while (cur && cur.nodeType === 1 && cur !== document.body && depth < 4) {
+    let seg = cur.tagName.toLowerCase();
+    if (cur.id && !/^\d/.test(cur.id)) {
+      parts.unshift(`#${CSS.escape(cur.id)}`);
+      break;
+    }
+    const classes = Array.from(cur.classList || [])
+      .filter((c) => c && !/^(__vb_|active|hover|focus|open|show)/.test(c) && c.length < 40)
+      .slice(0, 2);
+    if (classes.length > 0) {
+      seg += '.' + classes.map((c) => CSS.escape(c)).join('.');
+    }
+    parts.unshift(seg);
+    cur = cur.parentElement;
+    depth++;
+  }
+  return parts.join(' > ');
+}
+
+function clearZapperHover() {
+  if (zapperHoverEl) {
+    zapperHoverEl.style.outline = zapperOrigOutline;
+    zapperHoverEl.style.backgroundColor = zapperOrigBg;
+    zapperHoverEl = null;
+  }
+}
+
+function setZapperMode(enable) {
+  zapperActive = Boolean(enable);
+  if (!zapperActive) {
+    clearZapperHover();
+    if (zapperBannerEl) {
+      zapperBannerEl.remove();
+      zapperBannerEl = null;
+    }
+    return;
+  }
+  if (!zapperBannerEl) {
+    zapperBannerEl = document.createElement('div');
+    zapperBannerEl.id = '__vb_zapper_banner';
+    zapperBannerEl.textContent = '🧹 元素橡皮擦已开启：悬停选中烦人浮窗/侧边栏，单击永久隐藏，按 Esc 退出';
+    zapperBannerEl.style.cssText = [
+      'position:fixed',
+      'top:14px',
+      'left:50%',
+      'transform:translateX(-50%)',
+      'z-index:2147483647',
+      'padding:9px 18px',
+      'border-radius:999px',
+      'background:rgba(15,23,42,0.88)',
+      'color:#f8fafc',
+      'font:600 13px/1.3 "Segoe UI","Microsoft YaHei",sans-serif',
+      'border:1px solid rgba(59,130,246,0.55)',
+      'box-shadow:0 10px 30px rgba(0,0,0,0.4)',
+      'pointer-events:none'
+    ].join(';');
+    (document.body || document.documentElement).appendChild(zapperBannerEl);
+  }
+}
+
+document.addEventListener(
+  'mousemove',
+  (e) => {
+    if (!zapperActive) return;
+    const el = e.target;
+    if (!el || el === zapperHoverEl || el === zapperBannerEl || el === document.body || el === document.documentElement) {
+      return;
+    }
+    clearZapperHover();
+    zapperHoverEl = el;
+    zapperOrigOutline = el.style.outline;
+    zapperOrigBg = el.style.backgroundColor;
+    el.style.outline = '2px dashed #3b82f6';
+    el.style.backgroundColor = 'rgba(59, 130, 246, 0.14)';
+  },
+  true
+);
+
+document.addEventListener(
+  'click',
+  (e) => {
+    if (!zapperActive) return;
+    const el = e.target;
+    if (!el || el === zapperBannerEl || el === document.body || el === document.documentElement) return;
+    e.preventDefault();
+    e.stopPropagation();
+    clearZapperHover();
+    const selector = buildSafeCssSelector(el);
+    if (selector) {
+      el.style.display = 'none';
+      ipcRenderer.sendToHost('vault:zapped-element', {
+        url: window.location.href,
+        selector
+      });
+    }
+  },
+  true
+);
+
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (zapperActive && e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      setZapperMode(false);
+      ipcRenderer.sendToHost('vault:zapper-closed', {});
+    }
+  },
+  true
+);
+
+ipcRenderer.on('vault:apply-zapped', (_, selectors) => {
+  applyZappedStyle(selectors);
+});
+
+ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
+  setZapperMode(enable);
+});
