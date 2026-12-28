@@ -2,9 +2,7 @@ const { ipcRenderer } = require('electron');
 
 // 最近一次用户输入的凭据缓存（应对 SPA 登录成功后立刻卸载 DOM 或两步登录跨页）
 let lastTypedUsername = '';
-let lastTypedPassword = '';
-let lastCapturedSignature = '';
-let lastCaptureTime = 0;
+const editedPasswords = new WeakSet();
 
 function rememberOriginUsername(user) {
   if (!user) return;
@@ -407,22 +405,18 @@ function isMaskedPlaceholderPassword(val) {
   return s.length >= 4 && /^[*•●·\u2022\u25CF\u00B7]+$/.test(s);
 }
 
-function emitCapturedCredentials() {
-  const { usernameInput, passwordInput } = findLoginFields();
-  const username =
-    (usernameInput && usernameInput.value ? usernameInput.value.trim() : '') || getRememberedOriginUsername();
-  const domPw = passwordInput && passwordInput.value ? passwordInput.value : '';
-  const password = !isMaskedPlaceholderPassword(domPw) && domPw ? domPw : lastTypedPassword;
-
-  if (!password || password.length < 1 || isMaskedPlaceholderPassword(password)) return;
-
-  const sig = `${window.location.hostname}|${username}|${password}`;
-  const now = Date.now();
-  if (sig === lastCapturedSignature && now - lastCaptureTime < 4000) return;
-
-  lastCapturedSignature = sig;
-  lastCaptureTime = now;
-
+function emitCapturedCredentials(scope) {
+  if(!scope)return;
+  const fields=[...scope.querySelectorAll('input')].filter(el=>el.type==='password' && !el.disabled && !el.readOnly &&
+    isVisible(el) && !isOtpOrCaptchaField(el) && (scope.tagName==='FORM'?el.form===scope:!el.form));
+  const pw=fields.at(-1);
+  if(!pw || !editedPasswords.has(pw) || !pw.value || isMaskedPlaceholderPassword(pw.value))return;
+  if(fields.length>1 && fields.at(-2).value!==pw.value && pw.autocomplete!=='new-password')return;
+  const password=pw.value;
+  const {usernameInput}=findLoginFields(scope);
+  const username=usernameInput && scope.contains(usernameInput) && isVisible(usernameInput)
+    ? usernameInput.value.trim() : getRememberedOriginUsername();
+  for(const el of fields)editedPasswords.delete(el);
   ipcRenderer.sendToHost('vault:credentials-captured', {
     url: window.location.href,
     title: document.title || window.location.hostname,
@@ -476,72 +470,31 @@ function attachListenersToDoc(doc) {
     true
   );
 
-  // 监听用户输入，实时记录最新的账号和密码（自动忽略验证码/MFA框）
-  doc.addEventListener(
-    'input',
-    (e) => {
-      const target = e.target;
-      if (!target || target.tagName !== 'INPUT') return;
-      if (isOtpOrCaptchaField(target)) return;
-      const type = (target.type || 'text').toLowerCase();
-      if (type === 'password' || isPasswordLikeField(target)) {
-        if (target.value && !isMaskedPlaceholderPassword(target.value)) lastTypedPassword = target.value;
-      } else if (['text', 'email', 'tel', ''].includes(type)) {
-        if (scoreUsernameCandidate(target) > 10 && target.value.trim()) {
-          rememberOriginUsername(target.value.trim());
-        }
-      }
-    },
-    true
-  );
 
-  // 监听原生表单提交
-  doc.addEventListener(
-    'submit',
-    () => {
-      emitCapturedCredentials();
-    },
-    true
-  );
+  doc.addEventListener('input', e => {
+    const el=e.target;
+    if(!e.isTrusted || el?.tagName!=='INPUT' || isOtpOrCaptchaField(el))return;
+    if(el.type==='password'){
+      if(el.value && isVisible(el))editedPasswords.add(el);
+      else editedPasswords.delete(el);
+    }else if(el.autocomplete==='username' && el.value.trim())rememberOriginUsername(el.value.trim());
+  },true);
+  const scopeOf=el=>el.form || el.closest('form,[role="dialog"],.el-dialog,.ant-modal,.modal,.login,.login-box,.login-form') || doc.body;
+  doc.addEventListener('submit',e=>{
+    if(e.isTrusted && e.target.tagName==='FORM')emitCapturedCredentials(e.target);
+  },true);
+  doc.addEventListener('keydown',e=>{
+    if(e.isTrusted && !e.isComposing && e.key==='Enter' && editedPasswords.has(e.target))emitCapturedCredentials(scopeOf(e.target));
+  },true);
+  doc.addEventListener('click',e=>{
+    if(!e.isTrusted)return;
+    const btn=e.target.closest?.('button,input[type="submit"],input[type="button"],[role="button"],a,.el-button,.ant-btn,[class*="btn"]');
+    if(!btn)return;
+    const label=(btn.innerText||btn.value||btn.getAttribute('aria-label')||'').replace(/\s/g,'');
+    if(/^(?:立即|确认|安全|账号|密码)?(?:登录|登陆|注册|创建账号|修改密码|重置密码|更改密码|连接|signin|signup|register|login|connect|changepassword|resetpassword)$/i.test(label))
+      emitCapturedCredentials(scopeOf(btn));
+  },true);
 
-  // 监听密码框按回车
-  doc.addEventListener(
-    'keydown',
-    (e) => {
-      if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT') {
-        if (isOtpOrCaptchaField(e.target)) return;
-        if ((e.target.type || '').toLowerCase() === 'password' || lastTypedPassword) {
-          emitCapturedCredentials();
-        }
-      }
-    },
-    true
-  );
-
-  // 监听 SPA 登录 / 注册 / 堡垒机服务器连接按钮点击
-  doc.addEventListener(
-    'click',
-    (e) => {
-      if (!lastTypedPassword) return;
-      const btn =
-        e.target && e.target.closest
-          ? e.target.closest(
-              'button, input[type="submit"], [role="button"], a, .el-button, .ant-btn, [class*="btn"], [class*="submit"]'
-            )
-          : null;
-      if (!btn) return;
-      const text = (btn.innerText || btn.value || btn.getAttribute('aria-label') || '').trim().toLowerCase();
-      if (
-        btn.type === 'submit' ||
-        /登录|登陆|立即登录|注册|立即注册|创建账号|连接|链接|打开|确认|确定|提交|保存|进入|继续|下一步|访问|验证|sign in|sign up|register|log in|login|connect|open|submit|confirm|ok|next|ssh|rdp/.test(
-          text
-        )
-      ) {
-        emitCapturedCredentials();
-      }
-    },
-    true
-  );
 
   // 支持 Ctrl + 鼠标滚轮缩放当前网页
   doc.addEventListener(
@@ -576,16 +529,12 @@ function attachAllFrameListeners(rootDoc = document, visited = new Set()) {
 
 attachAllFrameListeners();
 
-// 页面卸载/跳转前兜底上报
-window.addEventListener('pagehide', () => {
-  if (lastTypedPassword) {
-    emitCapturedCredentials();
-  }
-});
+
 
 // 接收宿主浏览器的填充指令（支持注册页多个密码框同时填充）
 ipcRenderer.on('vault:fill', (_, payload) => {
-  const { username, password, autoSubmit, fillAllPasswords } = payload || {};
+  const { username, password, autoSubmit, fillAllPasswords, expectedOrigin } = payload || {};
+  if (!expectedOrigin || location.origin !== expectedOrigin || window !== window.top) return;
   const { usernameInput, passwordInput, passwordInputs } = findLoginFields(null, { deepShadow: true });
 
   let filledAny = false;
@@ -604,7 +553,7 @@ ipcRenderer.on('vault:fill', (_, payload) => {
       highlightFilled(actualPwEl);
       filledAny = true;
     }
-    if (targets.length > 0) lastTypedPassword = password;
+    for (const el of targets) editedPasswords.delete(el);
   }
 
   ipcRenderer.sendToHost('vault:fill-result', {
@@ -614,12 +563,13 @@ ipcRenderer.on('vault:fill', (_, payload) => {
   });
 
   if (filledAny && autoSubmit) {
-    setTimeout(() => trySubmitForm(actualPwEl, actualUserEl), 180);
+    setTimeout(() => { if (location.origin === expectedOrigin) trySubmitForm(actualPwEl, actualUserEl); }, 180);
   }
 });
 
 // 接收宿主浏览器的 2FA / TOTP 6 位动态验证码填充指令（兼容单框与 6 格分段框）
 ipcRenderer.on('vault:fill-totp', (_, payload) => {
+  if (!payload?.expectedOrigin || location.origin !== payload.expectedOrigin || window !== window.top) return;
   const code = String((payload && payload.code) || '').trim();
   if (!code) return;
   const allInputs = getAllInputs(document, { scanShadow: true }).filter(
@@ -1190,3 +1140,80 @@ ipcRenderer.on('vault:apply-zapped', (_, selectors) => {
 ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
   setZapperMode(enable);
 });
+
+// ORBIT workload assistant
+;(() => {
+  if (location.origin !== 'http://192.0.0.48:8018' || window !== window.top) return;
+  const clean = el => (el.textContent || '').replace(/\s/g,'').replace(/（/g,'(').replace(/）/g,')').replace(/[:：]$/,'');
+  const visible = e => e.getClientRects().length && e.ownerDocument.defaultView.getComputedStyle(e).visibility === 'visible';
+  const hours = x => /^\d{1,2}(?:\.\d+)?$/.test(x) && Number(x)>0 && Number(x)<=24;
+  let timer, deadline, candidate, last, stable;
+  const bound = new WeakSet();
+  function stop() { clearInterval(timer); timer = null; candidate = null; }
+  function arm(e) {
+    if (!e.isTrusted) return;
+    const b=e.target.closest('button,a,[role="button"],input[type="button"],.layui-btn') || e.target;
+    if ((b.value || clean(b)) !== '设置核算工作量') return;
+    stop(); deadline=Date.now()+10000; stable=0;
+    timer=setInterval(scan,150);
+  }
+  function documents(d, list) {
+    if (!d || list.includes(d)) return;
+    list.push(d);
+    if (!bound.has(d)) {
+      bound.add(d);
+      d.addEventListener('click',arm,true);
+      for (const type of ['input','keydown','pointerdown']) d.addEventListener(type,e=>{
+        if (timer && e.isTrusted) stop();
+      },true);
+      d.addEventListener('load',e=>{if (/^(IFRAME|FRAME)$/.test(e.target.tagName)) documents(document,[]);},true);
+    }
+    for(const f of d.querySelectorAll('iframe,frame')) try {
+      if(visible(f)) documents(f.contentDocument,list);
+    } catch {}
+  }
+  function find(d) {
+    const fields=[];
+    for(const input of d.querySelectorAll('input,textarea')){
+      if(!['text','number','tel','textarea'].includes(input.type)||input.disabled||input.readOnly||!visible(input)) continue;
+      let area=input.parentElement;
+      for(let i=0;area && i<8 && area!==d.body.parentElement;i++,area=area.parentElement){
+        if(area.childElementCount>50) break;
+        const text=area.innerText || '';
+        if(text.length>600) break;
+        const s=text.replace(/\s/g,'').replace(/（/g,'(').replace(/）/g,')');
+        if(!/核算工作量\(默认合计\)/.test(s))continue;
+        if(!s.includes('工作量(小时)'))continue;
+        if(area===d.body && d===document && !s.includes('设置核算工作量'))break;
+        const inputs=[...area.querySelectorAll('input,textarea')].filter(el=>['text','number','tel','textarea'].includes(el.type)&&visible(el)&&!el.readOnly&&!el.disabled);
+        if(inputs.length!==1)break;
+        const match=s.match(/工作量\(小时\)[:：]?(\d+(?:\.\d+)?)核算工作量\(默认合计\)/);
+        if(match && hours(match[1]))fields.push({input,value:match[1]});
+        break;
+      }
+    }
+    return fields;
+  }
+  function scan(){
+    if(Date.now()>deadline)return stop();
+    const docs=[];documents(document,docs);
+    const matches=docs.flatMap(find);
+    if(matches.length!==1){stable=0;return;}
+    const {input,value}=matches[0];
+    const old=input.value;
+    if(old.trim()!==''&&!/^0(?:\.0+)?$/.test(old.trim()))return stop();
+    if(candidate!==input||last!==value){candidate=input;last=value;stable=0;}
+    if(++stable<3)return;
+    stop();
+    const w=input.ownerDocument.defaultView;
+    const proto=input.tagName==='INPUT'?w.HTMLInputElement.prototype:w.HTMLTextAreaElement.prototype;
+    const set=Object.getOwnPropertyDescriptor(proto,'value').set;
+    set.call(input,value);
+    if(input.value!==value||!input.validity.valid){set.call(input,old);return;}
+    for(const type of ['input','change'])input.dispatchEvent(new w.Event(type,{bubbles:true}));
+    input.animate?.([{outline:'2px solid #149884'},{outline:'2px solid transparent'}],1800);
+  }
+  documents(document,[]);
+  window.addEventListener('DOMContentLoaded',()=>documents(document,[]));
+  window.addEventListener('pagehide',stop);
+})();

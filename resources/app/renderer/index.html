@@ -47,7 +47,11 @@
         </div>
       </div>
       <span id="incognito-badge" class="incognito-badge hidden" title="隐私无痕模式：不保存历史与密码，关闭窗口自动清除所有痕迹">隐私无痕</span>
-      <div id="tabs-container" class="tabs-container"></div>
+      <div id="tab-rail">
+        <button type="button" id="rail-prev" class="rail-arrow" aria-label="向左查看标签页" title="向左查看标签页">‹</button>
+        <div id="tabs-container" class="tabs-container"></div>
+        <button type="button" id="rail-next" class="rail-arrow" aria-label="向右查看标签页" title="向右查看标签页">›</button>
+      </div>
       <!-- 容器多开标签扇形展开卡片层（2个及以上容器标签自动折叠为1个胶囊，点击/悬停呈扇形展开） -->
       <div id="container-fan-panel" class="container-fan-panel hidden">
         <div class="cfan-header">
@@ -145,10 +149,11 @@
           <div id="auto-refresh-popover" class="popover auto-refresh-popover glass-panel hidden">
             <div class="popover-header">
               <div>
-                <div class="popover-title">页面定时自动刷新</div>
+                <div class="popover-title">当前标签页自动刷新</div>
+                <div id="ar-target-tab" class="ar-target-tab"></div>
                 <div id="ar-status-text" class="popover-subtitle">当前标签页未开启</div>
               </div>
-              <button id="btn-ar-off" class="btn-ghost-sm">关闭</button>
+              <button id="btn-ar-off" class="btn-ghost-sm">关闭此页</button>
             </div>
             <div class="ar-body">
               <div class="ar-presets">
@@ -160,7 +165,7 @@
               <div class="ar-custom-row">
                 <span>自定义 (1-120分)：</span>
                 <input id="ar-custom-min" type="number" min="1" max="120" value="10" />
-                <button id="btn-ar-apply" class="btn-primary-sm">开启</button>
+                <button id="btn-ar-apply" class="btn-primary-sm">开启此页</button>
               </div>
             </div>
           </div>
@@ -455,7 +460,7 @@
         </div>
       </div>
       <div class="save-popup-actions">
-        <button id="btn-banner-cancel" class="btn-ghost-sm">暂不</button>
+        <button id="btn-banner-cancel" class="btn-ghost-sm">暂不（30 分钟）</button>
         <button id="btn-banner-save-new" class="btn-ghost-sm hidden" title="保留原有账号，额外存为一条新记录">另存为新账号</button>
         <button id="btn-banner-save" class="btn-primary-sm">立即保存</button>
       </div>
@@ -499,7 +504,7 @@
               <span id="bm-fc-count" class="bm-fc-count-pill">0 项</span>
             </div>
             <div class="bm-fc-icon-acts">
-              <button id="btn-fc-rename" class="find-nav-btn" title="重命名此分组">✎</button>
+              <button id="btn-fc-rename" class="find-nav-btn" title="编辑分组名称和图标">✎</button>
               <button id="btn-fc-del" class="find-nav-btn" title="删除此分组（组内书签移回常用）">✕</button>
             </div>
           </div>
@@ -1195,6 +1200,16 @@
         <div class="form-group">
           <label for="folder-name-input">分组名称</label>
           <input id="folder-name-input" type="text" placeholder="例如：工作、AI工具、追剧、学习" required autocomplete="off" />
+        </div>
+        <div id="bm-icon-fields" class="form-group hidden">
+          <label for="bm-short">图标简称</label>
+          <div class="bm-icon-row">
+            <span id="bm-preview" class="bm-monogram"></span>
+            <input id="bm-short" type="text" maxlength="2" placeholder="留空自动生成" autocomplete="off">
+            <select id="bm-tone" aria-label="图标颜色">
+              <option value="">自动配色</option><option>靛蓝</option><option>松绿</option><option>紫罗兰</option><option>琥珀</option><option>玫红</option><option>青蓝</option>
+            </select>
+          </div>
         </div>
         <div class="modal-footer">
           <button type="button" id="btn-cancel-folder" class="btn-ghost">取消</button>

@@ -1,5 +1,4 @@
 const fs = require('fs');
-const fsp = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
 const os = require('os');
@@ -421,6 +420,50 @@ function evaluatePasswordStrength(pw) {
   return { weak: false, reason: '' };
 }
 
+function writeRollingBackup(file) {
+  if (!fs.existsSync(file)) return;
+  const target = file + '.bak';
+  const staged = `${target}.tmp-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    fs.copyFileSync(file, staged, fs.constants.COPYFILE_EXCL);
+    fs.renameSync(staged, target);
+  } finally { if (fs.existsSync(staged)) fs.unlinkSync(staged); }
+}
+
+// 恢复仅针对指定的 ORBIT 数据文件，必须先解密并校验备份内容。
+function recoveryError(message, filePath, cause) {
+  const err = new Error(message, { cause });
+  err.recoveryFile = filePath;
+  return err;
+}
+function validateRecoveryBytes(bytes, filePath, safeStorageRef = electronSafeStorage) {
+  const data = JSON.parse(decryptBuffer(bytes, safeStorageRef));
+  if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('备份内容结构无效');
+  if (path.basename(filePath) === 'vault-data.enc') {
+    if (!Array.isArray(data.accounts) || !Array.isArray(data.bookmarks)) throw new Error('密码库备份内容结构无效');
+  } else if (path.basename(filePath) === 'browser-state.enc') {
+    if (!Array.isArray(data.history) || !data.settings || typeof data.settings !== 'object') throw new Error('浏览器状态备份内容结构无效');
+  } else throw new Error('未知 ORBIT 数据文件');
+  return bytes;
+}
+function inspectRecoveryBackup(filePath, safeStorageRef = electronSafeStorage) {
+  const backup = filePath + '.bak';
+  const bytes = validateRecoveryBytes(fs.readFileSync(backup), filePath, safeStorageRef);
+  return { size: bytes.length, modifiedAt: fs.statSync(backup).mtime.toISOString() };
+}
+function restoreRecoveryBackup(filePath, safeStorageRef = electronSafeStorage) {
+  const bytes = validateRecoveryBytes(fs.readFileSync(filePath + '.bak'), filePath, safeStorageRef);
+  const suffix = crypto.randomBytes(6).toString('hex');
+  const preserved = `${filePath}.recovery-${Date.now()}-${suffix}`;
+  const tmp = `${filePath}.restore-${suffix}`;
+  if (fs.existsSync(filePath)) fs.copyFileSync(filePath, preserved, fs.constants.COPYFILE_EXCL);
+  try {
+    fs.writeFileSync(tmp, bytes, {flag:'wx'});
+    fs.renameSync(tmp, filePath);
+  } finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
+  return { preserved };
+}
+
 class VaultStore {
   constructor(options = {}) {
     const baseDir = options.userDataDir || (electronApp ? electronApp.getPath('userData') : os.tmpdir());
@@ -435,6 +478,8 @@ class VaultStore {
     this._stateSaveTimer = null;
     this._stateWriteChain = Promise.resolve();
     this._stateDirty = false;
+    this._stateRevision = 0;
+    this._statePending = false;
     this._pwFailCount = 0;
     this._pwLockUntil = 0;
 
@@ -559,6 +604,7 @@ class VaultStore {
         const raw = fs.readFileSync(this.filePath);
         const text = decryptBuffer(raw, this.safeStorageRef);
         const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid vault data');
         const def = this._defaultVaultData();
         this.data = {
           ...def,
@@ -598,11 +644,8 @@ class VaultStore {
         }
       } catch (err) {
         console.error('Failed to load vault:', err);
-        try {
-          fs.copyFileSync(this.filePath, `${this.filePath}.bak.${Date.now()}`);
-        } catch {}
-        this.data = this._defaultVaultData();
-        this.saveVault();
+        // 不自动覆盖无法解密的原文件或滚动备份，等待用户恢复。
+        throw recoveryError('密码库无法读取，原始文件已保留。请检查 Windows 用户及加密备份后恢复。', this.filePath, err);
       }
     }
 
@@ -613,6 +656,7 @@ class VaultStore {
         const raw = fs.readFileSync(this.stateFilePath);
         const text = decryptBuffer(raw, this.safeStorageRef);
         const parsed = JSON.parse(text);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid browser state');
         this.stateData = {
           ...defState,
           ...parsed,
@@ -670,8 +714,7 @@ class VaultStore {
         };
       } catch (err) {
         console.error('Failed to load browser state:', err);
-        this.stateData = defState;
-        this.saveStateSync();
+        throw recoveryError('浏览器状态无法读取，原始文件已保留。请检查 Windows 用户及工作空间备份后恢复。', this.stateFilePath, err);
       }
     } else if (legacyStateFromVault) {
       this.stateData = {
@@ -704,9 +747,8 @@ class VaultStore {
     const json = JSON.stringify(this.data, null, 2);
     const encrypted = encryptText(json, this.safeStorageRef);
     if (fs.existsSync(this.filePath)) {
-      try {
-        fs.copyFileSync(this.filePath, `${this.filePath}.bak`);
-      } catch {}
+      // 备份失败则停止写入，避免丢失最后一份可用数据。
+      writeRollingBackup(this.filePath);
     }
     const tmpPath = `${this.filePath}.tmp`;
     fs.writeFileSync(tmpPath, encrypted);
@@ -733,40 +775,40 @@ class VaultStore {
     this._stateDirty = false;
     const snapshot = JSON.stringify(this.stateData);
     const encrypted = encryptText(snapshot, this.safeStorageRef);
-    const tmpPath = `${this.stateFilePath}.tmp`;
-
-    this._stateWriteChain = this._stateWriteChain
-      .then(async () => {
-        const dir = path.dirname(this.stateFilePath);
-        await fsp.mkdir(dir, { recursive: true });
-        await fsp.writeFile(tmpPath, encrypted);
-        await fsp.rename(tmpPath, this.stateFilePath);
-      })
-      .catch((err) => {
-        console.error('Failed to save browser state async:', err);
-      });
+    const revision = ++this._stateRevision;
+    this._statePending = true;
+    this._stateWriteChain = this._stateWriteChain.then(() => {
+      if (revision !== this._stateRevision) return;
+      this._writeStateBytes(encrypted);
+      this._statePending = false;
+    }).catch((err) => {
+      if (revision === this._stateRevision) { this._stateDirty = true; this._statePending = false; }
+      console.error('Failed to save browser state:', err);
+    });
     return this._stateWriteChain;
   }
 
-  saveStateSync() {
-    if (this._stateSaveTimer) {
-      clearTimeout(this._stateSaveTimer);
-      this._stateSaveTimer = null;
-    }
-    this._stateDirty = false;
+  _writeStateBytes(encrypted) {
     const dir = path.dirname(this.stateFilePath);
-    if (!fs.existsSync(dir)) {
-      fs.mkdirSync(dir, { recursive: true });
-    }
-    const encrypted = encryptText(JSON.stringify(this.stateData), this.safeStorageRef);
+    fs.mkdirSync(dir, { recursive: true });
+    // 备份和最终替换均在同一个同步提交内，避免退出时旧快照覆盖新快照。
+    writeRollingBackup(this.stateFilePath);
     const tmpPath = `${this.stateFilePath}.tmp`;
     fs.writeFileSync(tmpPath, encrypted);
     fs.renameSync(tmpPath, this.stateFilePath);
   }
 
+  saveStateSync() {
+    if (this._stateSaveTimer) { clearTimeout(this._stateSaveTimer); this._stateSaveTimer = null; }
+    ++this._stateRevision;
+    this._writeStateBytes(encryptText(JSON.stringify(this.stateData), this.safeStorageRef));
+    this._stateDirty = false;
+    this._statePending = false;
+  }
+
   // 应用退出前调用，确保挂起的状态变更落盘
   flush() {
-    if (this._stateDirty || this._stateSaveTimer) {
+    if (this._stateDirty || this._stateSaveTimer || this._statePending) {
       try {
         this.saveStateSync();
       } catch {}
@@ -1192,10 +1234,9 @@ class VaultStore {
     if (!clean) return false;
     const rec = this.data.trustedCertHosts && this.data.trustedCertHosts[clean];
     if (!rec) return false;
-    if (fingerprint && rec.fingerprint) {
-      return rec.fingerprint === fingerprint;
-    }
-    return true;
+    // 不传指纹仅用于 UI 展示白名单状态；实际 TLS 放行必须传入有效指纹。
+    if (!fingerprint) return true;
+    return Boolean(rec.fingerprint && rec.fingerprint === fingerprint);
   }
 
   trustCertHost(host, fingerprint = '') {
@@ -2526,7 +2567,8 @@ class VaultStore {
             title: String(t.title || ''),
             pinned: Boolean(t.pinned),
             workspaceId: String(t.workspaceId || 'ws-default'),
-            containerId: String(t.containerId || '')
+            containerId: String(t.containerId || ''),
+            customLabel: t.containerId ? String(t.customLabel || '').trim().slice(0, 16) : ''
           }))
       : [];
     this.stateData.lastSessionTabs = clean;
@@ -2695,6 +2737,8 @@ class VaultStore {
 
 module.exports = {
   VaultStore,
+  inspectRecoveryBackup,
+  restoreRecoveryBackup,
   normalizeHost,
   getRootDomain,
   maskAccount,

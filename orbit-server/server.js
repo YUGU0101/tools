@@ -85,25 +85,44 @@ function safeEqual(a, b) {
 // - 管理员接口按 admin:<ip>（连续失败 8 次锁定 15 分钟）
 // - 成员接口按 dev:<ip>:<deviceId>（连续失败 15 次锁定 5 分钟，避免同办公室公网 IP 互相连累）
 const failCounter = new Map();
+const MAX_RATE_KEYS = 10000;
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
 function getClientIp(req) {
-  const realIp = req.headers['x-real-ip'];
-  if (realIp) return String(realIp).trim();
-  const xff = req.headers['x-forwarded-for'];
-  if (xff) return String(xff).split(',')[0].trim();
-  return req.socket.remoteAddress || 'unknown';
+  const remote = req.socket.remoteAddress || 'unknown';
+  // Enable only when a local trusted reverse proxy overwrites X-Real-IP.
+  if (process.env.ORBIT_TRUST_LOCAL_PROXY === '1' && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote)) {
+    const realIp = String(req.headers['x-real-ip'] || '').trim();
+    if (require('net').isIP(realIp)) return realIp;
+  }
+  return remote;
 }
+function pruneAuthFailures() {
+  const now = Date.now();
+  for (const [key, rec] of failCounter) if (now >= rec.expiresAt) failCounter.delete(key);
+}
+setInterval(pruneAuthFailures, 60000).unref();
 function isRateLimited(key) {
+  const now = Date.now();
   const rec = failCounter.get(key);
-  if (!rec) return false;
-  if (rec.lockUntil && Date.now() < rec.lockUntil) return true;
-  if (rec.lockUntil && Date.now() >= rec.lockUntil) failCounter.delete(key);
-  return false;
+  if (!rec) {
+    if (failCounter.size >= MAX_RATE_KEYS) { pruneAuthFailures(); return failCounter.size >= MAX_RATE_KEYS; }
+    return false;
+  }
+  if (now >= rec.expiresAt) { failCounter.delete(key); return false; }
+  return Boolean(rec.lockUntil && now < rec.lockUntil);
 }
 function recordAuthFail(key, maxFails = 8, lockMin = 15) {
-  const rec = failCounter.get(key) || { count: 0, lockUntil: 0 };
+  const now = Date.now();
+  let rec = failCounter.get(key);
+  if (!rec || now >= rec.expiresAt) {
+    if (failCounter.size >= MAX_RATE_KEYS) pruneAuthFailures();
+    if (!failCounter.has(key) && failCounter.size >= MAX_RATE_KEYS) return;
+    rec = { count: 0, lockUntil: 0, expiresAt: now + AUTH_WINDOW_MS };
+  }
   rec.count++;
   if (rec.count >= maxFails) {
-    rec.lockUntil = Date.now() + lockMin * 60 * 1000;
+    rec.lockUntil = now + lockMin * 60 * 1000;
+    rec.expiresAt = rec.lockUntil;
     rec.count = 0;
   }
   failCounter.set(key, rec);
@@ -422,6 +441,9 @@ const server = http.createServer(async (req, res) => {
         saveDevices(devices);
         return sendJson(res, 200, { ok: true, status: 'pending', message: '申请已提交，请等待管理员批准' });
       }
+      const registrationKey = `register:${ip}`;
+      if (isRateLimited(registrationKey)) return sendJson(res, 429, { ok: false, error: '设备登记请求过于频繁，请稍后再试' });
+      recordAuthFail(registrationKey, 10, 15);
       if (devices.length >= (config.maxDevices || 20)) {
         return sendJson(res, 403, { ok: false, error: '已达到最大设备登记上限，请联系管理员清理' });
       }
@@ -1024,12 +1046,26 @@ const server = http.createServer(async (req, res) => {
       if (req.method === 'POST' && pathname === '/api/admin/patch') {
         const appVersion = String(req.headers['x-patch-version'] || '').trim();
         const changelog = decodeURIComponent(String(req.headers['x-patch-changelog'] || ''));
-        if (!appVersion) return sendJson(res, 400, { ok: false, error: '缺少 x-patch-version 请求头' });
+        if (!/^\d{1,9}\.\d{1,9}\.\d{1,9}(?:\.\d{1,9})?$/.test(appVersion)) return sendJson(res, 400, { ok: false, error: '更新版本号无效' });
         const zipBuf = await readBody(req, 20 * 1024 * 1024);
+        if (zipBuf.length < 64 || zipBuf.readUInt32LE(0) !== 0x04034b50) return sendJson(res, 400, { ok: false, error: '更新包不是 ZIP 文件' });
         const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex');
-        const safeVer = appVersion.replace(/[^a-zA-Z0-9._-]/g, '');
+        const safeVer = appVersion;
         const fileName = `orbit-patch-${safeVer}.zip`;
-        fs.writeFileSync(path.join(PATCH_DIR, fileName), zipBuf);
+        const previous = readJsonSafe(PATCH_META_FILE, null);
+        if (previous?.appVersion) {
+          const a = safeVer.split('.').map(Number), b = String(previous.appVersion).split('.').map(Number);
+          let cmp = 0;
+          for (let i = 0; i < Math.max(a.length, b.length); i++) {
+            cmp = (a[i] || 0) - (b[i] || 0); if (cmp !== 0) break;
+          }
+          if (cmp <= 0) return sendJson(res, 409, { ok: false, error: '更新版本必须高于当前版本' });
+        }
+        const patchPath = path.join(PATCH_DIR, fileName);
+        if (fs.existsSync(patchPath)) return sendJson(res, 409, { ok: false, error: '该版本文件已存在，不允许覆盖' });
+        const uploadTemp = `${patchPath}.tmp-${crypto.randomBytes(8).toString('hex')}`;
+        fs.writeFileSync(uploadTemp, zipBuf, { flag: 'wx' });
+        fs.renameSync(uploadTemp, patchPath);
         const meta = {
           appVersion: safeVer,
           changelog,

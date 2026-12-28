@@ -1,11 +1,11 @@
 {
   "name": "vault-browser",
-  "version": "1.0.3.4",
+  "version": "1.0.3.15",
   "description": "ORBIT - 个人专属 Apple 毛玻璃本地加密密码库与运维工作台浏览器",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
-    "test": "node --test tests/*.test.js",
+    "test": "node --test tests",
     "build:win": "electron-packager . \"ORBIT\" --platform=win32 --arch=x64 --icon=assets/icon.ico --asar --out=dist --overwrite --ignore=\"^/(dist|tests|启动浏览器\\.bat)$\""
   },
   "dependencies": {

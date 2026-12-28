@@ -1459,33 +1459,22 @@ body.is-incognito #app {
   border-radius: 99px;
   background: var(--accent);
 }
-.folder-mini-grid {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  grid-template-rows: repeat(2, 1fr);
-  gap: 2px;
+.bm-monogram {
+  display:grid;
+  place-items:center;
+  width:28px;
+  height:28px;
+  flex:none;
+  border-radius:8px;
+  background:linear-gradient(150deg,#ffffff24,transparent 65%),var(--bm-tone);
+  box-shadow:inset 0 1px 1px #ffffff38;
+  color:white;
+  font:700 12px/1 system-ui,sans-serif;
+  white-space:nowrap;
 }
-.folder-mini-cell {
-  width: 13px;
-  height: 13px;
-  border-radius: 3.5px;
-  background: var(--glass-input);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  font-size: 8px;
-  font-weight: 700;
-  color: var(--accent);
-}
-.folder-mini-cell img {
-  width: 11px;
-  height: 11px;
-  border-radius: 2px;
-  object-fit: contain;
-}
+.bm-icon-row {display:flex;align-items:center;gap:10px}
+#bm-short {flex:1;min-width:0}
+#bm-tone {width:auto;min-width:100px}
 
 /* 分组文件夹展开浮层 */
 .bm-folder-card {
@@ -11039,7 +11028,7 @@ input[type="radio"] {
   left: 50%;
   transform: translateX(-50%);
   width: fit-content;
-  min-width: 440px;
+  min-width: min(440px, calc(100vw - 32px));
   max-width: min(1060px, calc(100vw - 48px));
   padding: 14px 20px 20px;
   border-radius: 18px;
@@ -11094,13 +11083,22 @@ input[type="radio"] {
 }
 
 .cfan-cards.cfan-compact {
-  gap: 0;
-  overflow-x: auto;
-  overflow-y: visible;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  width: min(1000px, calc(100vw - 88px));
+  max-height: min(520px, calc(100vh - 190px));
+  justify-content: start;
+  align-items: stretch;
+  gap: 12px;
+  padding: 8px 4px 12px;
+  overflow: auto;
 }
 
 .cfan-cards.cfan-compact .cfan-card {
-  margin: 0 -8px;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+  transform: none;
 }
 
 .cfan-card {
@@ -11175,6 +11173,16 @@ input[type="radio"] {
   border-color: var(--accent);
   background: var(--glass-card-hover);
   box-shadow: 0 20px 44px rgba(0, 0, 0, 0.52), 0 0 0 1px var(--accent-soft);
+}
+
+.cfan-cards.cfan-compact .cfan-card:hover {
+  transform: none;
+}
+
+.tab-container-stack:focus-visible,
+.cfan-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .cfan-card.active {
@@ -11660,3 +11668,44 @@ input[type="radio"] {
 .hidden {
   display: none !important;
 }
+
+/* 单页自动刷新：状态标记不占据标签标题剩余宽度。 */
+.tab-ar-indicator { flex: 0 0 auto; color: #39bfa1; font-size: 13px; font-weight: 700; line-height: 1; }
+.ar-target-tab { max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; opacity: .85; margin: 3px 0; }
+
+/* Only the tab viewport yields space to the titlebar controls. */
+#titlebar { min-width:0; width:100%; box-sizing:border-box; flex-shrink:0; }
+#titlebar > :is(.brand-badge,.workspace-switch-wrap,.incognito-badge,.new-tab-btn,.container-btn-wrap,.titlebar-clock,.window-controls),
+#titlebar :is(.win-btn,.container-tab-btn,.ws-icon-glyph,.tab-close,.tcs-badge,.tcs-arrow) { flex-shrink:0; white-space:nowrap; }
+#titlebar .brand-badge { flex:0 0 26px; height:26px; }
+#ws-current-name,.tb-clock-fest { max-width:120px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+#titlebar .titlebar-drag-spacer { flex:1 0 28px; }
+#tab-rail { display:flex; align-items:center; height:100%; flex:0 1 auto; min-width:0; overflow:hidden; -webkit-app-region:no-drag; }
+#tabs-container { min-width:0; max-width:none; flex:1 1 auto; overflow:auto hidden; overscroll-behavior-x:contain; scrollbar-width:none; }
+#tabs-container .tab-item { flex:0 0 auto; width:max-content; box-sizing:border-box; }
+#tabs-container .tab-title { min-width:0; flex:1 1 auto; }
+#tab-rail .rail-arrow { display:none; width:24px; height:28px; flex:none; padding:0; border:0; border-radius:7px; background:transparent; color:var(--text-primary); cursor:pointer; font:21px/1 system-ui; }
+#tab-rail.overflow .rail-arrow { display:block; }
+#tab-rail .rail-arrow:hover:not(:disabled) { background:var(--glass-tab-hover); }
+#tab-rail .rail-arrow:disabled { opacity:.3; cursor:default; }
+@media(max-width:1120px){
+  #titlebar .tb-clock-fest,#titlebar .tb-clock-sep { display:none; }
+  #ws-current-name { max-width:80px; }
+  #tabs-container .tab-item { max-width:175px; }
+}
+@media(max-width:850px){
+  #ws-current-name,#titlebar .ws-caret {display:none}
+  #titlebar .win-btn {width:32px}
+  #titlebar .titlebar-drag-spacer {flex-basis:10px}
+}
+
+/* Standalone authenticators */
+.account-card.totp-only { padding:10px 12px; min-height:0; }
+.account-card.totp-only .acc-user-main { cursor:default; text-decoration:none; }
+.account-card.totp-only .acc-sub-line,
+.account-card.totp-only .acc-match-dot,
+.account-card.totp-only .acc-cat-tag { display:none; }
+.account-card.totp-only .totp-row { flex-wrap:wrap; padding:4px 0 0; margin-top:4px; border:0; background:none; }
+.account-card.totp-only .totp-code { font-size:21px; font-variant-numeric:tabular-nums; letter-spacing:1px; cursor:pointer; white-space:nowrap; }
+.account-card.totp-only .totp-timer { min-width:35px; text-align:center; font-variant-numeric:tabular-nums; }
+.account-card.totp-only .totp-acts { margin-left:auto; }

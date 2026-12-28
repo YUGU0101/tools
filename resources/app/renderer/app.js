@@ -650,7 +650,8 @@ function buildCurrentSessionTabsList() {
       title: t.title || '',
       pinned: Boolean(t.pinned),
       workspaceId: t.workspaceId || 'ws-default',
-      containerId: t.containerId || ''
+      containerId: t.containerId || '',
+      customLabel: t.containerId ? String(t.customLabel || '') : ''
     }));
 }
 
@@ -816,13 +817,28 @@ const TAB_CONTAINERS = {
 };
 let tempContainerSeq = 1;
 
+function getContainerTabs(workspaceId = state.activeWorkspaceId) {
+  return getWorkspaceTabs(workspaceId).filter((tab) => Boolean(tab.containerId));
+}
+
+function selectContainerTab(tabId) {
+  const tab = getContainerTabs().find((item) => item.id === tabId);
+  return tab ? switchToTab(tab.id) : false;
+}
+
 function createTab(url = '', options = {}) {
   const id = `tab-${tabSeq++}`;
-  const ctMeta = options.containerId && TAB_CONTAINERS[options.containerId] ? TAB_CONTAINERS[options.containerId] : null;
+  const sourceTab = options.inheritContainerFrom;
+  const inherited = sourceTab && state.tabs.includes(sourceTab) && Object.hasOwn(TAB_CONTAINERS, sourceTab.containerId) && sourceTab.partition ? sourceTab : null;
+  const containerId = inherited ? inherited.containerId : options.containerId;
+  const ctMeta = Object.hasOwn(TAB_CONTAINERS, containerId) ? TAB_CONTAINERS[containerId] : null;
   const isTempMulti = Boolean(ctMeta && !ctMeta.partition);
-  const ctLabel = isTempMulti ? `多开#${tempContainerSeq++}` : ctMeta ? ctMeta.name : '';
+  const ctLabel = inherited ? inherited.containerName : isTempMulti ? `多开#${tempContainerSeq++}` : ctMeta ? ctMeta.name : '';
+  const uniqueSession = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const tabPartition = ctMeta
-    ? ctMeta.partition || `temp-orbit-container-${id}-${Date.now()}`
+    ? inherited?.partition || (isTempMulti
+      ? `temp-orbit-container-${id}-${uniqueSession()}`
+      : state.isIncognito ? `${state.partition}-container-${ctMeta.id}` : ctMeta.partition)
     : state.partition;
   const tab = {
     id,
@@ -831,6 +847,8 @@ function createTab(url = '', options = {}) {
     containerName: ctLabel,
     containerColor: ctMeta ? ctMeta.color : '',
     partition: tabPartition,
+    customLabel: ctMeta ? String(options.customLabel || inherited?.customLabel || '').trim().slice(0, 16) : '',
+    loggedInAccount: inherited?.loggedInAccount || '',
     title: url ? extractDomainLabel(url) || '加载中...' : ctLabel ? `${ctLabel}容器` : '新标签页',
     url: url || '',
     favicon: '',
@@ -875,6 +893,20 @@ function createTab(url = '', options = {}) {
   }
   scheduleSaveSessionTabs();
   return tab;
+}
+
+function createTabFromOpenRequest(payload) {
+  if (typeof payload === 'string') return createTab(payload);
+  if (!payload || !payload.url) return null;
+  const sourceTab = payload.sourceWcId ? state.tabs.find((tab) => {
+    try { return tab.webview?.getWebContentsId() === payload.sourceWcId; } catch { return false; }
+  }) : null;
+  return createTab(payload.url, {
+    background: Boolean(payload.background),
+    workspaceId: sourceTab?.workspaceId,
+    // 网站在新标签页打开登录/业务页面时，应沿用来源容器的会话，而不是落入普通浏览器。
+    inheritContainerFrom: sourceTab?.containerId ? sourceTab : null
+  });
 }
 
 function ensureTabWebview(tab, targetUrl) {
@@ -1140,7 +1172,7 @@ function ensureTabWebview(tab, targetUrl) {
         tab.loggedInAccount = String(payload.username).trim();
         renderTabs();
       }
-      await handleCredentialsCaptured(payload);
+      await handleCredentialsCaptured(payload, tab);
     } else if (channel === 'vault:totp-fill-result') {
       if (payload.filled) {
         showToast(`已自动填入 2FA 动态码：${payload.code}`, 'success');
@@ -1306,11 +1338,13 @@ function showWorkspaceHome({ focusSearch = false, workspaceId = null } = {}) {
 }
 
 function switchToTab(id) {
+  const active = state.tabs.find((tab) => tab.id === id);
+  if (!active) return false;
+  state.activeWorkspaceId = active.workspaceId || 'ws-default';
   state.activeTabId = id;
   closeAllPopovers();
   closeFindBar();
 
-  const active = getActiveTab();
   if (active) {
     active.lastActiveAt = Date.now();
     // 如果该标签页之前因闲置休眠释放了内存，切回来时自动唤醒恢复
@@ -1348,6 +1382,7 @@ function switchToTab(id) {
       els.blankTabInput.focus();
     });
   }
+  return true;
 }
 
 function togglePinTab(tabId) {
@@ -1404,6 +1439,10 @@ function closeTab(id) {
   const remainingInWs = getWorkspaceTabs(removed.workspaceId || state.activeWorkspaceId);
   scheduleSaveSessionTabs();
 
+  if (state.activeTabId !== id) {
+    renderTabs();
+    return;
+  }
   if (remainingInWs.length === 0) {
     showWorkspaceHome();
     return;
@@ -1466,10 +1505,51 @@ function resolveSystemSiteName(tab) {
   return host;
 }
 
+function bindTabRail() {
+  const rail=$('tab-rail'), strip=els.tabsContainer, prev=$('rail-prev'), next=$('rail-next');
+  let frame=0, activeId, reveal=false;
+  function edges(){
+    prev.disabled=strip.scrollLeft<=1;
+    next.disabled=strip.scrollLeft+strip.clientWidth>=strip.scrollWidth-1;
+  }
+  function schedule(resized=false){
+    reveal ||= resized || activeId!==state.activeTabId;
+    activeId=state.activeTabId;
+    if(frame)return;
+    frame=requestAnimationFrame(()=>{
+      frame=0;
+      const buttons=prev.offsetWidth+next.offsetWidth;
+      const overflow=strip.scrollWidth>strip.clientWidth+buttons+1;
+      rail.classList.toggle('overflow',overflow);
+      const active=strip.querySelector('.tab-item.active');
+      if(reveal && active && overflow){
+        const rect=active.getBoundingClientRect(), view=strip.getBoundingClientRect();
+        if(rect.left<view.left)strip.scrollLeft+=rect.left-view.left;
+        else if(rect.right>view.right)strip.scrollLeft+=rect.right-view.right;
+      }
+      reveal=false;
+      edges();
+    });
+  }
+  strip.addEventListener('scroll',edges,{passive:true});
+  strip.addEventListener('wheel',e=>{
+    if(e.ctrlKey || e.metaKey || Math.abs(e.deltaX)>=Math.abs(e.deltaY) || strip.scrollWidth<=strip.clientWidth)return;
+    e.preventDefault();
+    strip.scrollLeft+=e.deltaY*(e.deltaMode===1?32:e.deltaMode===2?strip.clientWidth:1);
+  },{passive:false});
+  for(const [button,dir] of [[prev,-1],[next,1]])button.addEventListener('click',()=>{
+    strip.scrollBy({left:dir*Math.max(100,strip.clientWidth*.75),behavior:'smooth'});
+  });
+  new ResizeObserver(()=>schedule(true)).observe(rail);
+  strip.refreshRail=schedule;
+  schedule(true);
+}
+
 function renderTabs() {
+  const railLeft=els.tabsContainer.scrollLeft;
   els.tabsContainer.innerHTML = '';
   const visibleTabs = getWorkspaceTabs();
-  const containerTabs = visibleTabs.filter((t) => Boolean(t.containerId));
+  const containerTabs = getContainerTabs();
   const shouldFoldContainers = containerTabs.length >= 2;
   let stackInserted = false;
 
@@ -1481,6 +1561,8 @@ function renderTabs() {
         const stackEl = document.createElement('div');
         stackEl.className = `tab-item tab-container-stack ${containerTabs.some((t) => t.id === state.activeTabId) ? 'active' : ''}`;
         stackEl.style.setProperty('--container-color', activeCt.containerColor || '#a855f7');
+        stackEl.setAttribute('role', 'button');
+        stackEl.tabIndex = 0;
         const label = activeCt.customLabel || activeCt.loggedInAccount || resolveSystemSiteName(activeCt) || activeCt.containerName || '多开容器';
         stackEl.title = `点击展开 ${containerTabs.length} 个独立容器扇形卡片`;
         stackEl.innerHTML = `
@@ -1492,6 +1574,13 @@ function renderTabs() {
         stackEl.addEventListener('click', (e) => {
           e.stopPropagation();
           toggleContainerFanPanel();
+        });
+        stackEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleContainerFanPanel();
+          }
         });
         els.tabsContainer.appendChild(stackEl);
       }
@@ -1564,6 +1653,7 @@ function renderTabs() {
     item.innerHTML = `
       ${iconHtml}
       <span class="tab-title">${escapeHtml(tab.title || '新标签页')}</span>
+      ${tab.autoRefreshMin > 0 ? `<span class="tab-ar-indicator" title="此标签每 ${Number(tab.autoRefreshMin)} 分钟自动刷新">↻</span>` : ''}
       ${tab.hibernated ? '<span class="tab-sleep-icon" title="已休眠释放内存">💤</span>' : ''}
       ${audioBtnHtml}
       <button class="tab-close" title="关闭标签页">✕</button>
@@ -1611,6 +1701,8 @@ function renderTabs() {
 
     els.tabsContainer.appendChild(item);
   }
+  els.tabsContainer.scrollLeft=railLeft;
+  els.tabsContainer.refreshRail?.();
   const fanPanel = $('container-fan-panel');
   if (fanPanel && !fanPanel.classList.contains('hidden')) {
     if (containerTabs.length < 2) {
@@ -1624,7 +1716,7 @@ function renderTabs() {
 function toggleContainerFanPanel(forceOpen = null) {
   const panel = $('container-fan-panel');
   if (!panel) return;
-  const containerTabs = getWorkspaceTabs().filter((t) => Boolean(t.containerId));
+  const containerTabs = getContainerTabs();
   if (containerTabs.length === 0) {
     panel.classList.add('hidden');
     return;
@@ -1632,19 +1724,26 @@ function toggleContainerFanPanel(forceOpen = null) {
   const willOpen = forceOpen !== null ? forceOpen : panel.classList.contains('hidden');
   if (willOpen) {
     closeAllPopovers();
-    renderContainerFanPanel();
+    renderContainerFanPanel(true);
     panel.classList.remove('hidden');
   } else {
     panel.classList.add('hidden');
   }
 }
 
-function renderContainerFanPanel() {
+function renderContainerFanPanel(force = false) {
   const host = $('cfan-cards');
   const sub = $('cfan-count-sub');
   if (!host) return;
-  const containerTabs = getWorkspaceTabs().filter((t) => Boolean(t.containerId));
-  if (sub) sub.textContent = `${containerTabs.length} 个独立会话 · 按 1-${Math.min(9, containerTabs.length)} 快速切换`;
+  const containerTabs = getContainerTabs();
+  if (sub) sub.textContent = containerTabs.length
+    ? `${containerTabs.length} 个容器标签 · 按 1-${Math.min(9, containerTabs.length)} 快速切换`
+    : '没有容器标签';
+  const renderKey = JSON.stringify([state.activeTabId, ...containerTabs.map((tab) => [tab.id, tab.containerId, tab.containerName, tab.url, resolveSystemSiteName(tab), tab.customLabel, tab.loggedInAccount, tab.autoRefreshMin])]);
+  // 网页加载事件会反复刷新顶部标签；不要因此销毁正在操作的容器卡片或备注输入框。
+  if (!force && (host.dataset.renderKey === renderKey || host.querySelector('.cfan-rename-input'))) return;
+  const previousScrollTop = host.scrollTop;
+  host.dataset.renderKey = renderKey;
   host.innerHTML = '';
 
   const n = containerTabs.length;
@@ -1659,6 +1758,9 @@ function renderContainerFanPanel() {
     const arcY = Math.round(Math.abs(offset) * Math.abs(offset) * (n <= 3 ? 2 : 2.6));
     const card = document.createElement('div');
     card.className = `cfan-card ${tab.id === state.activeTabId ? 'active' : ''}`;
+    card.dataset.tabId = tab.id;
+    card.setAttribute('role', 'button');
+    card.tabIndex = 0;
     card.style.setProperty('--fan-rot', `${rot.toFixed(1)}deg`);
     card.style.setProperty('--fan-y', `${arcY}px`);
     card.style.setProperty('--container-color', tab.containerColor || '#a855f7');
@@ -1668,11 +1770,12 @@ function renderContainerFanPanel() {
     const sysName = resolveSystemSiteName(tab);
     const accountLabel = tab.customLabel || tab.loggedInAccount || '';
     const hasAccount = Boolean(accountLabel);
+    const kindLabel = TAB_CONTAINERS[tab.containerId]?.name || tab.containerName || '容器';
 
     card.innerHTML = `
       <div class="cfan-card-bar"></div>
       <div class="cfan-card-head">
-        <span class="cfan-card-badge"><i class="cfan-dot"></i>${shortKey ? `#${shortKey}` : escapeHtml(tab.containerName || '多开')}</span>
+        <span class="cfan-card-badge" title="${escapeHtml(tab.containerName || kindLabel)}"><i class="cfan-dot"></i>${shortKey ? `#${shortKey} · ` : ''}${escapeHtml(kindLabel)}</span>
         <div class="cfan-card-ops">
           <button type="button" class="cfan-mini-btn" data-act="rename" title="备注区县/账号名">✎</button>
           <button type="button" class="cfan-mini-btn danger" data-act="close" title="关闭此容器标签">×</button>
@@ -1685,13 +1788,19 @@ function renderContainerFanPanel() {
       </div>
       <div class="cfan-card-foot">
         <span class="cfan-card-host" title="${escapeHtml(domain || '空白标签')}">${escapeHtml(domain || '空白页')}</span>
+        ${tab.autoRefreshMin > 0 ? `<span class="tab-ar-indicator" title="此容器每 ${Number(tab.autoRefreshMin)} 分钟自动刷新">↻</span>` : ''}
         ${tab.id === state.activeTabId ? '<span class="cfan-active-pill">当前</span>' : ''}
       </div>
     `;
 
     card.addEventListener('click', () => {
-      activateTab(tab.id);
-      $('container-fan-panel')?.classList.add('hidden');
+      selectContainerTab(tab.id);
+    });
+    card.addEventListener('keydown', (e) => {
+      if (e.target === card && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        selectContainerTab(tab.id);
+      }
     });
 
     card.querySelector('[data-act="close"]').addEventListener('click', (e) => {
@@ -1719,9 +1828,10 @@ function renderContainerFanPanel() {
         committed = true;
         if (save) {
           tab.customLabel = inp.value.trim();
+          scheduleSaveSessionTabs();
         }
         renderTabs();
-        renderContainerFanPanel();
+        renderContainerFanPanel(true);
       };
       inp.addEventListener('click', (ev) => ev.stopPropagation());
       inp.addEventListener('keydown', (ev) => {
@@ -1733,6 +1843,7 @@ function renderContainerFanPanel() {
 
     host.appendChild(card);
   });
+  host.scrollTop = previousScrollTop;
 }
 
 function updateNavControls() {
@@ -1858,18 +1969,18 @@ async function fillAccountIntoActiveTab(account, autoSubmit = false) {
   if (tab.url.startsWith('http://') && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(tab.url)) {
     showToast('⚠️ 警告：当前为不安全的 HTTP 明文网站，请谨慎提交密码', 'error');
   }
-  if (account && (account.username || account.notes || account.title)) {
-    tab.loggedInAccount = String(account.username || account.notes || account.title).trim();
-    renderTabs();
-  }
   hideSitePopover();
   const wcId = tab.webview.getWebContentsId();
-  const res = await api.fillAccount({ wcId, accountId: account.id, autoSubmit });
-  if (res && res.needUnlock) {
-    openVaultLockModal('auto', async () => {
-      await api.fillAccount({ wcId, accountId: account.id, autoSubmit });
-    });
-  }
+  const fill = async () => {
+    const result = await api.fillAccount({ wcId, accountId: account.id, autoSubmit });
+    if (result?.needUnlock) return openVaultLockModal('auto', fill);
+    if (!result?.ok) return showToast(result?.message || '账号填充失败', 'error');
+    if (account.username || account.notes || account.title) {
+      tab.loggedInAccount = String(account.username || account.notes || account.title).trim();
+      renderTabs();
+    }
+  };
+  await fill();
 }
 
 async function copyAccountPasswordSafe(account) {
@@ -1912,13 +2023,28 @@ async function fillAccountTotpSafe(accountId) {
   const res = await api.fillTotp({ wcId, accountId });
   if (res && res.needUnlock) {
     openVaultLockModal('auto', async () => {
-      await api.fillTotp({ wcId, accountId });
+      const result = await api.fillTotp({ wcId, accountId });
+      if (!result?.ok) showToast(result?.message || '2FA 填充失败', 'error');
     });
     return;
   }
   if (res && !res.ok) {
     showToast(res.message || '2FA 填充失败', 'error');
   }
+}
+
+function isTotpOnlyAccount(acc) {
+  if (!(acc.hasTotp || acc.totpSecret) || acc.hasPassword || acc.password) return false;
+  // Authenticator imports keep the label (often an email) as username.
+  return !String(acc.username || '').trim() || (!acc.url && !acc.domain) ||
+    String(acc.category || '').trim().toUpperCase() === '2FA' || acc.notes === '从 2FA 验证器导入';
+}
+
+function totpCardTitle(acc, fallback) {
+  if (!isTotpOnlyAccount(acc)) return fallback;
+  const name = String(acc.title || acc.domain || '').trim();
+  const label = String(acc.username || '').trim();
+  return name && label && name !== label ? name + ' · ' + label : name || label || fallback;
 }
 
 function createTotpRowElement(acc, allowFill = true) {
@@ -1935,6 +2061,14 @@ function createTotpRowElement(acc, allowFill = true) {
       <button class="mini-btn" data-act="copy-totp">复制 2FA</button>
     </div>
   `;
+  if (isTotpOnlyAccount(acc)) {
+    const code = row.querySelector('.totp-code');
+    code.title = '点击复制验证码';
+    code.addEventListener('click', () => copyAccountTotpSafe(acc.id));
+    row.querySelector('[data-act="copy-totp"]').textContent = '复制';
+    const fill = row.querySelector('[data-act="fill-totp"]');
+    if (fill) fill.textContent = '填入';
+  }
   const fillBtn = row.querySelector('[data-act="fill-totp"]');
   if (fillBtn) fillBtn.addEventListener('click', () => fillAccountTotpSafe(acc.id));
   row.querySelector('[data-act="copy-totp"]').addEventListener('click', () => copyAccountTotpSafe(acc.id));
@@ -2003,12 +2137,14 @@ function renderSitePopover() {
     const accSiteKey = String(acc.domain || extractDomainLabel(acc.url) || '').trim().toLowerCase();
     const accSiteAlias = (state.vaultSiteAliases && state.vaultSiteAliases[accSiteKey]) || '';
     const initial = getInitialChar(acc.title, acc.url || acc.domain, acc.notes || accSiteAlias);
-    const displayTitle = acc.title || acc.domain || extractDomainLabel(acc.url) || '未命名账号';
+    const displayTitle = totpCardTitle(acc, acc.title || acc.domain || extractDomainLabel(acc.url) || '未命名账号');
     const displayUser = acc.username || '（无用户名）';
     const card = document.createElement('div');
     card.className = 'account-card matched-site popover-acc-card';
     card.draggable = true;
     card.dataset.accId = acc.id;
+    const codeOnly = isTotpOnlyAccount(acc);
+    if (codeOnly) card.classList.add('totp-only');
     card.innerHTML = `
       <div class="acc-head-row">
         <span class="acc-drag-handle" title="拖动调整显示顺序">⋮⋮</span>
@@ -2021,7 +2157,7 @@ function renderSitePopover() {
           ${acc.notes ? `<div class="acc-sub-line" title="${escapeHtml(acc.notes)}">${escapeHtml(acc.notes)}</div>` : ''}
         </div>
       </div>
-      <div class="pop-cred-rows">
+      ${codeOnly ? '' : `<div class="pop-cred-rows">
         <div class="pop-cred-row">
           <span class="pop-cred-label">账号</span>
           <code class="pop-cred-val pop-user-val" title="点击复制账号">${escapeHtml(displayUser)}</code>
@@ -2043,66 +2179,68 @@ function renderSitePopover() {
       <div class="acc-card-actions single-row">
         <button class="mini-btn primary grow" data-act="fill">一键填充</button>
         <button class="mini-btn subtle" data-act="fill-submit">填充登录</button>
-      </div>
+      </div>`}
     `;
 
-    const copyUser = async () => {
-      if (!acc.username) return;
-      await api.copyText(acc.username);
-      showToast('已复制账号', 'success');
-    };
-    card.querySelector('.pop-user-val').addEventListener('click', copyUser);
-    card.querySelector('[data-act="copy-user"]').addEventListener('click', copyUser);
-    card.querySelector('[data-act="copy-pass"]').addEventListener('click', () => copyAccountPasswordSafe(acc));
-    card.querySelector('[data-act="fill"]').addEventListener('click', () => fillAccountIntoActiveTab(acc, false));
-    card.querySelector('[data-act="fill-submit"]').addEventListener('click', () => fillAccountIntoActiveTab(acc, true));
+    if (!codeOnly) {
+      const copyUser = async () => {
+        if (!acc.username) return;
+        await api.copyText(acc.username);
+        showToast('已复制账号', 'success');
+      };
+      card.querySelector('.pop-user-val').addEventListener('click', copyUser);
+      card.querySelector('[data-act="copy-user"]').addEventListener('click', copyUser);
+      card.querySelector('[data-act="copy-pass"]').addEventListener('click', () => copyAccountPasswordSafe(acc));
+      card.querySelector('[data-act="fill"]').addEventListener('click', () => fillAccountIntoActiveTab(acc, false));
+      card.querySelector('[data-act="fill-submit"]').addEventListener('click', () => fillAccountIntoActiveTab(acc, true));
 
-    // 小眼睛查看明文密码（受主进程安全锁保护，10 秒后自动重新脱敏隐藏）
-    const passValEl = card.querySelector('.pop-pass-val');
-    const eyeBtn = card.querySelector('[data-act="toggle-pass"]');
-    let hideTimer = null;
-    const hidePass = () => {
-      if (hideTimer) {
-        clearTimeout(hideTimer);
-        hideTimer = null;
-      }
-      passValEl.textContent = '••••••••';
-      passValEl.dataset.revealed = '0';
-      passValEl.classList.remove('revealed');
-      eyeBtn.title = '查看明文密码';
-    };
-    const revealPass = async () => {
-      const res = await api.revealAccountPassword(acc.id);
-      if (res && res.needUnlock) {
-        openVaultLockModal('auto', () => {
+      // 小眼睛查看明文密码（受主进程安全锁保护，10 秒后自动重新脱敏隐藏）
+      const passValEl = card.querySelector('.pop-pass-val');
+      const eyeBtn = card.querySelector('[data-act="toggle-pass"]');
+      let hideTimer = null;
+      const hidePass = () => {
+        if (hideTimer) {
+          clearTimeout(hideTimer);
+          hideTimer = null;
+        }
+        passValEl.textContent = '••••••••';
+        passValEl.dataset.revealed = '0';
+        passValEl.classList.remove('revealed');
+        eyeBtn.title = '查看明文密码';
+      };
+      const revealPass = async () => {
+        const res = await api.revealAccountPassword(acc.id);
+        if (res && res.needUnlock) {
+          openVaultLockModal('auto', () => {
+            revealPass();
+          });
+          return;
+        }
+        if (!res || !res.ok) {
+          showToast('无法读取该密码', 'error');
+          return;
+        }
+        passValEl.textContent = res.password || '（空密码）';
+        passValEl.dataset.revealed = '1';
+        passValEl.classList.add('revealed');
+        eyeBtn.title = '隐藏密码';
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(hidePass, 10000);
+      };
+      eyeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (passValEl.dataset.revealed === '1') {
+          hidePass();
+        } else {
           revealPass();
-        });
-        return;
-      }
-      if (!res || !res.ok) {
-        showToast('无法读取该密码', 'error');
-        return;
-      }
-      passValEl.textContent = res.password || '（空密码）';
-      passValEl.dataset.revealed = '1';
-      passValEl.classList.add('revealed');
-      eyeBtn.title = '隐藏密码';
-      if (hideTimer) clearTimeout(hideTimer);
-      hideTimer = setTimeout(hidePass, 10000);
-    };
-    eyeBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (passValEl.dataset.revealed === '1') {
-        hidePass();
-      } else {
-        revealPass();
-      }
-    });
-    passValEl.addEventListener('click', () => {
-      if (passValEl.dataset.revealed === '1') {
-        copyAccountPasswordSafe(acc);
-      }
-    });
+        }
+      });
+      passValEl.addEventListener('click', () => {
+        if (passValEl.dataset.revealed === '1') {
+          copyAccountPasswordSafe(acc);
+        }
+      });
+    }
 
     if (acc.hasTotp || acc.totpSecret) {
       card.appendChild(createTotpRowElement(acc, true));
@@ -2418,7 +2556,7 @@ function renderVaultList() {
       const isMatched = matchedIds.has(acc.id);
       const isSelected = inBatch && state.vaultSelectedIds.has(acc.id);
       const initial = getInitialChar(acc.title, acc.url || acc.domain, acc.notes || siteAlias);
-      const displayPrimary = acc.username || acc.title || acc.domain || '未命名账号';
+      const displayPrimary = totpCardTitle(acc, acc.username || acc.title || acc.domain || '未命名账号');
       const domainShort = acc.domain || extractDomainLabel(acc.url) || '';
       const displaySub =
         acc.username && acc.title && acc.title !== acc.username
@@ -2430,13 +2568,15 @@ function renderVaultList() {
       card.draggable = !inBatch;
       card.dataset.accId = acc.id;
       card.dataset.siteKey = grp.siteKey;
+      const codeOnly = isTotpOnlyAccount(acc);
+      if (codeOnly) card.classList.add('totp-only');
       card.innerHTML = `
         <div class="acc-head-row">
           ${inBatch ? `<input type="checkbox" class="vault-batch-chk acc-chk" ${isSelected ? 'checked' : ''} />` : '<span class="acc-drag-handle" title="拖动调整组内顺序（同步到顶部弹窗）">⋮⋮</span>'}
           <div class="acc-avatar ${isMatched ? 'matched' : ''}">${escapeHtml(initial)}</div>
           <div class="acc-head-info">
             <div class="acc-primary-line">
-              <span class="acc-user-main" title="点击复制账号">${escapeHtml(displayPrimary)}</span>
+              <span class="acc-user-main" title="${codeOnly ? escapeHtml(displayPrimary) : '点击复制账号'}">${escapeHtml(displayPrimary)}</span>
               ${isMatched ? '<span class="acc-match-dot">当前站点</span>' : `<span class="acc-cat-tag">${escapeHtml(acc.category || '默认')}</span>`}
             </div>
             <div class="acc-sub-line" title="${escapeHtml(acc.url || acc.domain || '')}">${escapeHtml(displaySub)}${acc.notes ? ` · ${escapeHtml(acc.notes)}` : ''}</div>
@@ -2450,7 +2590,7 @@ function renderVaultList() {
             </button>
           </div>`}
         </div>
-        ${inBatch ? '' : `<div class="acc-pw-row">
+        ${inBatch || codeOnly ? '' : `<div class="acc-pw-row">
           <span class="acc-pw-text" data-pw-mask="1">••••••••••••</span>
           <div class="acc-pw-btns">
             <button class="acc-pw-eye" type="button" data-act="toggle-pw" title="查看/隐藏明文密码">${eyeOpenSvg}</button>
@@ -2530,45 +2670,47 @@ function renderVaultList() {
         showToast('已更新组内排序（已同步到顶部账号弹窗）', 'success');
       });
 
-      card.querySelector('.acc-user-main').addEventListener('click', async () => {
-        if (!acc.username) return;
-        await api.copyText(acc.username);
-        showToast('已复制账号', 'success');
-      });
+      if (!codeOnly) {
+        card.querySelector('.acc-user-main').addEventListener('click', async () => {
+          if (!acc.username) return;
+          await api.copyText(acc.username);
+          showToast('已复制账号', 'success');
+        });
 
-      const pwTextEl = card.querySelector('.acc-pw-text');
-      const pwEyeBtn = card.querySelector('[data-act="toggle-pw"]');
-      pwEyeBtn.addEventListener('click', () => {
-        const masked = pwTextEl.getAttribute('data-pw-mask') === '1';
-        if (masked) {
-          pwTextEl.textContent = acc.password || '(空密码)';
-          pwTextEl.setAttribute('data-pw-mask', '0');
-          pwEyeBtn.innerHTML = eyeOffSvg;
-          pwEyeBtn.title = '隐藏密码';
-        } else {
-          pwTextEl.textContent = '••••••••••••';
-          pwTextEl.setAttribute('data-pw-mask', '1');
-          pwEyeBtn.innerHTML = eyeOpenSvg;
-          pwEyeBtn.title = '查看明文密码';
-        }
-      });
+        const pwTextEl = card.querySelector('.acc-pw-text');
+        const pwEyeBtn = card.querySelector('[data-act="toggle-pw"]');
+        pwEyeBtn.addEventListener('click', () => {
+          const masked = pwTextEl.getAttribute('data-pw-mask') === '1';
+          if (masked) {
+            pwTextEl.textContent = acc.password || '(空密码)';
+            pwTextEl.setAttribute('data-pw-mask', '0');
+            pwEyeBtn.innerHTML = eyeOffSvg;
+            pwEyeBtn.title = '隐藏密码';
+          } else {
+            pwTextEl.textContent = '••••••••••••';
+            pwTextEl.setAttribute('data-pw-mask', '1');
+            pwEyeBtn.innerHTML = eyeOpenSvg;
+            pwEyeBtn.title = '查看明文密码';
+          }
+        });
 
-      const fillBtn = card.querySelector('[data-act="fill"]');
-      if (fillBtn) fillBtn.addEventListener('click', () => fillAccountIntoActiveTab(acc, false));
+        const fillBtn = card.querySelector('[data-act="fill"]');
+        if (fillBtn) fillBtn.addEventListener('click', () => fillAccountIntoActiveTab(acc, false));
 
-      const fillSubmitBtn = card.querySelector('[data-act="fill-submit"]');
-      if (fillSubmitBtn) fillSubmitBtn.addEventListener('click', () => fillAccountIntoActiveTab(acc, true));
+        const fillSubmitBtn = card.querySelector('[data-act="fill-submit"]');
+        if (fillSubmitBtn) fillSubmitBtn.addEventListener('click', () => fillAccountIntoActiveTab(acc, true));
 
-      const openBtn = card.querySelector('[data-act="open"]');
-      if (openBtn) openBtn.addEventListener('click', () => openAccountInNewTab(acc));
+        const openBtn = card.querySelector('[data-act="open"]');
+        if (openBtn) openBtn.addEventListener('click', () => openAccountInNewTab(acc));
 
-      card.querySelector('[data-act="copy-user"]').addEventListener('click', async () => {
-        await api.copyText(acc.username);
-        showToast('已复制账号', 'success');
-      });
-      card.querySelector('[data-act="copy-pass"]').addEventListener('click', () => copyAccountPasswordSafe(acc));
-      const copyPassBtn2 = card.querySelector('[data-act="copy-pass-btn"]');
-      if (copyPassBtn2) copyPassBtn2.addEventListener('click', () => copyAccountPasswordSafe(acc));
+        card.querySelector('[data-act="copy-user"]')?.addEventListener('click', async () => {
+          await api.copyText(acc.username);
+          showToast('已复制账号', 'success');
+        });
+        card.querySelector('[data-act="copy-pass"]').addEventListener('click', () => copyAccountPasswordSafe(acc));
+        const copyPassBtn2 = card.querySelector('[data-act="copy-pass-btn"]');
+        if (copyPassBtn2) copyPassBtn2.addEventListener('click', () => copyAccountPasswordSafe(acc));
+      }
 
       card.querySelector('[data-act="edit"]').addEventListener('click', () => openAccountModal(acc));
       card.querySelector('[data-act="delete"]').addEventListener('click', async () => {
@@ -2605,13 +2747,21 @@ function renderVaultList() {
 }
 
 // ==================== 右上角毛玻璃「保存 / 更新密码」悬浮弹窗 ====================
-async function handleCredentialsCaptured(payload) {
-  if (state.isIncognito || !state.settings.autoSavePrompt) return;
+const quietSavePrompts = new Map();
+const promptSalt = crypto.getRandomValues(new Uint32Array(4)).join('-');
+async function handleCredentialsCaptured(payload, tab) {
+  if (state.isIncognito || !state.settings.autoSavePrompt || !payload?.password || tab.id !== state.activeTabId) return;
+  const data = JSON.stringify([promptSalt,new URL(payload.url).origin,payload.username,payload.password]);
+  const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data)))).join('.');
+  for (const [k, expiry] of quietSavePrompts) if (expiry <= Date.now()) quietSavePrompts.delete(k);
+  if (quietSavePrompts.has(key) || state.pendingCapture) return;
   const check = await api.checkCapturedCredential(payload);
-  if (check.action === 'ignore' || check.action === 'unchanged') return;
+  if (check.action === 'ignore' || check.action === 'unchanged' || state.pendingCapture ||
+      quietSavePrompts.has(key) || tab.id !== state.activeTabId || !state.settings.autoSavePrompt) return;
 
   const domain = extractDomainLabel(payload.url) || payload.url;
   state.pendingCapture = {
+    promptKey: key,
     mode: check.action, // 'save' | 'update'
     existing: check.existing || null,
     url: payload.url,
@@ -3083,23 +3233,41 @@ function scheduleHideBookmarkHoverCard() {
   }, 200);
 }
 
-function createFolderMiniCell(bm) {
-  const cell = document.createElement('div');
-  cell.className = 'folder-mini-cell';
-  const fallback = getInitialChar(bm.title, bm.url);
-  const fav = getFaviconUrl(bm.url);
-  if (fav) {
-    const img = document.createElement('img');
-    img.src = fav;
-    img.alt = '';
-    img.onerror = () => {
-      cell.textContent = fallback;
-    };
-    cell.appendChild(img);
-  } else {
-    cell.textContent = fallback;
+const bookmarkTones = new Map(Object.entries({
+  靛蓝:'#385bbb', 松绿:'#15735f', 紫罗兰:'#7451ad', 琥珀:'#965615', 玫红:'#aa4064', 青蓝:'#146e91'
+}));
+
+function bookmarkInitials(name) {
+  const words = name.match(/[a-zA-Z0-9]+/g);
+  if (words && !/\p{Script=Han}/u.test(name)) {
+    return (words.length > 1 ? words[0][0]+words[1][0] : words[0].slice(0,2)).toUpperCase();
   }
-  return cell;
+  return Array.from(name.replace(/[^\p{L}\p{N}]/gu,'')).slice(0,2).join('') || '组';
+}
+
+function readBookmarkIcon(name) {
+  try { return JSON.parse(localStorage.getItem('orbit.bm.icon.' + name)) || {}; }
+  catch { return {}; }
+}
+
+function paintBookmarkIcon(el, name, options = readBookmarkIcon(name)) {
+  const hash = Array.from(name).reduce((n,c) => (n*31+c.codePointAt(0))>>>0,0);
+  el.className = 'bm-monogram';
+  el.style.setProperty('--bm-tone', bookmarkTones.get(options.tone) || [...bookmarkTones.values()][hash % bookmarkTones.size]);
+  el.textContent = Array.from(String(options.short || '').trim() || bookmarkInitials(name)).slice(0,2).join('');
+}
+
+function saveBookmarkIcon(name, oldName = '') {
+  try {
+    const key = 'orbit.bm.icon.';
+    if (name && name !== '常用' && (name === oldName || !state.bookmarkFolders.includes(name))) {
+      const short = $('bm-short').value.trim();
+      const tone = $('bm-tone').value;
+      if (short || tone) localStorage.setItem(key + name, JSON.stringify({short,tone}));
+      else localStorage.removeItem(key + name);
+    }
+    if (oldName && oldName !== name) localStorage.removeItem(key + oldName);
+  } catch { showToast('图标设置未能保存', 'error'); }
 }
 
 async function refreshBookmarks() {
@@ -3225,15 +3393,10 @@ function renderBookmarksSidebar() {
       showToast(`已移入分组「${folderName}」`, 'success');
     });
 
-    const grid = document.createElement('div');
-    grid.className = 'folder-mini-grid';
-    if (items.length === 0) {
-      folderBtn.innerHTML =
-        '<svg viewBox="0 0 20 20" width="18" height="18" fill="none" style="color:var(--accent);opacity:0.85"><path d="M3.2 6.2C3.2 5.3 3.9 4.6 4.8 4.6H8L9.6 6.4H15.2C16.1 6.4 16.8 7.1 16.8 8V14.2C16.8 15.1 16.1 15.8 15.2 15.8H4.8C3.9 15.8 3.2 15.1 3.2 14.2V6.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/></svg>';
-    } else {
-      items.slice(0, 4).forEach((bm) => grid.appendChild(createFolderMiniCell(bm)));
-      folderBtn.appendChild(grid);
-    }
+    const icon = document.createElement('span');
+    paintBookmarkIcon(icon, folderName);
+    folderBtn.setAttribute('aria-label', folderName);
+    folderBtn.appendChild(icon);
 
     folderBtn.addEventListener('mouseenter', () => showBookmarkFolderCard(folderName, items, folderBtn));
     folderBtn.addEventListener('mouseleave', scheduleHideBookmarkHoverCard);
@@ -4220,6 +4383,7 @@ function openOpsGroupModal(mode = 'create', oldName = '') {
   folderModalMode = mode === 'rename' ? 'ops-rename' : 'ops-create';
   els.folderModalTitle.textContent = mode === 'rename' ? `重命名运维分组「${oldName}」` : '新建运维分组';
   els.folderNameInput.value = mode === 'rename' ? oldName : '';
+  $('bm-icon-fields').classList.toggle('hidden', !['create','rename'].includes(folderModalMode));
   els.folderModal.classList.remove('hidden');
   els.folderNameInput.focus();
   els.folderNameInput.select();
@@ -4230,6 +4394,7 @@ function openSnippetCatModal(mode = 'create', oldName = '') {
   folderModalMode = mode === 'rename' ? 'snippet-cat-rename' : 'snippet-cat-create';
   els.folderModalTitle.textContent = mode === 'rename' ? `重命名脚本分类「${oldName}」` : '新建脚本分类';
   els.folderNameInput.value = mode === 'rename' ? oldName : '';
+  $('bm-icon-fields').classList.toggle('hidden', !['create','rename'].includes(folderModalMode));
   els.folderModal.classList.remove('hidden');
   els.folderNameInput.focus();
   els.folderNameInput.select();
@@ -4264,9 +4429,17 @@ let folderRenameTarget = '';
 function openFolderModal(mode = 'create', oldName = '') {
   folderModalMode = mode;
   folderRenameTarget = oldName;
-  els.folderModalTitle.textContent = mode === 'rename' ? `重命名分组「${oldName}」` : '新建书签分组';
+  const prefs = readBookmarkIcon(oldName);
+  const short = $('bm-short'), tone = $('bm-tone');
+  short.value = prefs.short || '';
+  tone.value = prefs.tone || '';
+  const preview = () => paintBookmarkIcon($('bm-preview'), els.folderNameInput.value.trim(), {short:short.value, tone:tone.value});
+  short.oninput = tone.onchange = els.folderNameInput.oninput = preview;
+  els.folderModalTitle.textContent = mode === 'rename' ? `编辑分组「${oldName}」` : '新建书签分组';
   els.folderNameInput.value = mode === 'rename' ? oldName : '';
+  $('bm-icon-fields').classList.toggle('hidden', !['create','rename'].includes(folderModalMode));
   els.folderModal.classList.remove('hidden');
+  preview();
   els.folderNameInput.focus();
   els.folderNameInput.select();
 }
@@ -4694,11 +4867,9 @@ async function loadTeamAdminDevices() {
   if (!listEl) return;
   const adminToken = ($('team-admin-token')?.value || '').trim();
   const serverUrl = ($('team-server-url')?.value || '').trim();
-  if (serverUrl || adminToken) {
-    await api.saveTeamConfig({ serverUrl, adminToken });
-  }
   listEl.innerHTML = '<div class="empty-state" style="padding:12px;">正在拉取团队设备列表...</div>';
   try {
+    if (serverUrl || adminToken) await api.saveTeamConfig({ serverUrl, adminToken });
     const res = await api.adminListTeamDevices();
     const devices = Array.isArray(res.devices) ? res.devices : [];
     if (devices.length === 0) {
@@ -5364,7 +5535,7 @@ function bindTeamEvents() {
 
   $('btn-team-check-patch')?.addEventListener('click', async () => {
     try {
-      const res = await api.checkTeamPatch();
+      const res = await checkProgramUpdate({notifyToast:false,force:true}) || {ok:false,error:'当前窗口无法检查更新'};
       renderPatchStatus(res);
       if (res.ok && res.hasUpdate) {
         showToast(`发现 ORBIT 新版本 v${res.remoteVersion}，可点击「立即热更新并重启」`, 'success');
@@ -5591,20 +5762,6 @@ async function initTeamAuthOnStartup() {
         actionType: 'open-team-settings'
       });
     }
-    if (verify.mode === 'online' && api.checkTeamPatch) {
-      const patch = await api.checkTeamPatch().catch(() => null);
-      if (patch && patch.ok && patch.hasUpdate) {
-        showToast(`发现 ORBIT 新版本 v${patch.remoteVersion}，请前往「设置 → 团队协作与授权」一键热更新`, 'success');
-        addOrbitNotification({
-          dedupKey: `patch-v${patch.remoteVersion}`,
-          category: 'update',
-          title: `发现新程序版本 v${patch.remoteVersion}`,
-          body: patch.changelog || '包含最新功能优化与问题修复，支持秒级增量热更新且保留全部个人数据。',
-          actionLabel: '一键热更新',
-          actionType: 'open-team-settings'
-        });
-      }
-    }
     if (verify.mode === 'online') {
       await syncTeamAnnouncementsToNotifications();
     }
@@ -5614,6 +5771,9 @@ async function initTeamAuthOnStartup() {
 // ==================== 顶部消息通知中心（更新 / 审批 / 公告 / 提醒） ====================
 const NOTIF_STORAGE_KEY = 'orbit_notifications_v1';
 let activeNotifCategory = 'all';
+let availableProgramPatch = null;
+let programPatchPending = null;
+let lastProgramPatchCheckAt = 0;
 
 function loadOrbitNotifications() {
   try {
@@ -5636,8 +5796,9 @@ function updateNotifBadge() {
   const unread = list.filter((n) => !n.read).length;
   const badge = $('notif-badge');
   if (badge) {
-    badge.textContent = unread > 99 ? '99+' : String(unread);
-    badge.classList.toggle('hidden', unread === 0);
+    badge.textContent = unread > 99 ? '99+' : unread ? String(unread) : availableProgramPatch ? '↑' : '0';
+    badge.title = availableProgramPatch ? `待更新 v${availableProgramPatch.remoteVersion}` : `${unread} 条未读消息`;
+    badge.classList.toggle('hidden', unread === 0 && !availableProgramPatch);
   }
   const sub = $('notif-subtitle');
   if (sub) {
@@ -5669,6 +5830,33 @@ function addOrbitNotification({ dedupKey = '', category = 'update', title = '', 
   if (pop && !pop.classList.contains('hidden')) {
     renderNotificationsPopover();
   }
+}
+
+async function checkProgramUpdate({ notifyToast = true, force = false } = {}) {
+  if (!api.checkTeamPatch || (state.isIncognito && !force)) return null;
+  if (programPatchPending) return programPatchPending;
+  if (!force && Date.now() - lastProgramPatchCheckAt < 15000) return availableProgramPatch;
+  lastProgramPatchCheckAt = Date.now();
+  programPatchPending = (async () => {
+    try {
+      const patch = await api.checkTeamPatch();
+      if (!patch || !patch.ok) return patch;
+      if (typeof window.__orbitRenderPatchStatus === 'function') window.__orbitRenderPatchStatus(patch);
+      if (!patch.hasUpdate) { availableProgramPatch = null; updateNotifBadge(); return patch; }
+      const dedupKey = `patch-v${patch.remoteVersion}`;
+      const existed = loadOrbitNotifications().some(n => n.dedupKey === dedupKey);
+      availableProgramPatch = patch;
+      addOrbitNotification({ dedupKey, category:'update', title:`发现新程序版本 v${patch.remoteVersion}`,
+        body:patch.changelog || '增量热更新，保留个人数据。', actionLabel:'一键热更新', actionType:'open-team-settings' });
+      updateNotifBadge();
+      if (notifyToast && !existed) showToast(`发现 ORBIT 新版本 v${patch.remoteVersion}，点击顶部铃铛更新`, 'success');
+      return patch;
+    } catch (err) {
+      // Keep already-discovered update visible on a transient network failure.
+      return {ok:false,error:err.message || '暂时无法连接更新服务器'};
+    }
+  })().finally(() => { programPatchPending = null; });
+  return programPatchPending;
 }
 
 function renderNotificationsPopover() {
@@ -5783,6 +5971,7 @@ function bindNotificationEvents() {
     if (willOpen) {
       pop.classList.remove('hidden');
       renderNotificationsPopover();
+      checkProgramUpdate({notifyToast:false,force:true}).catch(() => {});
       pollTeamUpdatesQuietly({ notifyToast: false }).catch(() => {});
     }
   });
@@ -5817,7 +6006,15 @@ function bindNotificationEvents() {
     }
   });
 
-  // 后台每 3 分钟静默巡检一次热更新、新资料、待审批与团队公告（成员不重启也能实时收到红点提醒）
+  // 独立检查程序更新，不依赖团队数据同步或复验是否完成。
+  if (!state.isIncognito && !window.__orbitPatchPollTimer) {
+    setTimeout(() => checkProgramUpdate().catch(() => {}), 800);
+    window.__orbitPatchPollTimer = setInterval(() => checkProgramUpdate().catch(() => {}), 60000);
+    window.addEventListener('focus', () => checkProgramUpdate().catch(() => {}));
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkProgramUpdate().catch(() => {}); });
+    window.addEventListener('online', () => checkProgramUpdate({force:true}).catch(() => {}));
+  }
+  // 团队共享资料与审批公告继续每 3 分钟静默巡检。
   if (!window.__orbitTeamPollTimer) {
     window.__orbitTeamPollTimer = setInterval(() => {
       pollTeamUpdatesQuietly({ notifyToast: true }).catch(() => {});
@@ -5860,25 +6057,6 @@ async function pollTeamUpdatesQuietly({ notifyToast = false } = {}) {
           actionLabel: '前往审批',
           actionType: 'open-team-settings'
         });
-      }
-    }
-
-    if (api.checkTeamPatch) {
-      const patch = await api.checkTeamPatch().catch(() => null);
-      if (patch && patch.ok && patch.hasUpdate) {
-        const dedupKey = `patch-v${patch.remoteVersion}`;
-        const existed = loadOrbitNotifications().some((n) => n.dedupKey === dedupKey);
-        addOrbitNotification({
-          dedupKey,
-          category: 'update',
-          title: `发现新程序版本 v${patch.remoteVersion}`,
-          body: patch.changelog || '包含最新功能优化与问题修复，支持秒级增量热更新且保留全部个人数据。',
-          actionLabel: '一键热更新',
-          actionType: 'open-team-settings'
-        });
-        if (notifyToast && !existed) {
-          showToast(`发现 ORBIT 新版本 v${patch.remoteVersion}，点击顶部铃铛一键热更新`, 'success');
-        }
       }
     }
 
@@ -6242,7 +6420,10 @@ function closeAllPopovers(exceptEl = null) {
     els.orbitCmdDropdown
   ];
   for (const el of list) {
-    if (el && el !== exceptEl) el.classList.add('hidden');
+    if (el && el !== exceptEl) {
+      if (el === els.autoRefreshPopover) hideAutoRefreshPopover();
+      else el.classList.add('hidden');
+    }
   }
 }
 
@@ -6675,7 +6856,9 @@ function hideCertPopover() {
   els.certPopover.classList.add('hidden');
 }
 
+let autoRefreshTargetTabId = null;
 function hideAutoRefreshPopover() {
+  autoRefreshTargetTabId = null;
   els.autoRefreshPopover.classList.add('hidden');
 }
 
@@ -6860,27 +7043,23 @@ async function printActiveTab() {
 }
 
 function setActiveTabAutoRefresh(minutes) {
-  const tab = getActiveTab();
-  if (!tab || !tab.webview || !tab.url) {
-    showToast('请先打开一个网页再设置自动刷新');
-    return;
-  }
-  const m = Number(minutes) || 0;
-  if (m <= 0) {
-    tab.autoRefreshMin = 0;
-    tab.autoRefreshNextAt = 0;
-    updateAutoRefreshUI();
+  const tab = state.tabs.find(t => t.id === autoRefreshTargetTabId);
+  if (!tab || tab.id !== state.activeTabId || !tab.webview || !tab.url) {
     hideAutoRefreshPopover();
-    showToast('已关闭当前标签页的定时自动刷新');
-    return;
+    showToast('请在需要自动刷新的标签页重新打开设置', 'error');
+    return false;
   }
-  const clamped = Math.min(20, Math.max(5, Math.round(m)));
-  tab.autoRefreshMin = clamped;
-  tab.autoRefreshNextAt = Date.now() + clamped * 60 * 1000;
-  els.arCustomMin.value = String(clamped);
+  const value = Number(minutes);
+  if (!Number.isFinite(value) || value < 0 || value > 120) return false;
+  const m = value === 0 ? 0 : Math.max(1, Math.round(value));
+  // Each runtime tab ID has its own interval and next deadline; no URL or partition sharing.
+  tab.autoRefreshMin = m;
+  tab.autoRefreshNextAt = m ? Date.now() + m * 60 * 1000 : 0;
   updateAutoRefreshUI();
   hideAutoRefreshPopover();
-  showToast(`已开启每 ${clamped} 分钟自动刷新当前网页`, 'success');
+  renderTabs();
+  showToast(m ? `已开启此标签页每 ${m} 分钟刷新，其他标签不受影响` : '已关闭此标签页自动刷新', 'success');
+  return true;
 }
 
 function updateAutoRefreshUI() {
@@ -6893,24 +7072,21 @@ function updateAutoRefreshUI() {
     const ss = String(remainSec % 60).padStart(2, '0');
     els.autoRefreshBadge.textContent = `${mm}:${ss}`;
     els.autoRefreshBadge.classList.remove('hidden');
-    els.arStatusText.textContent = `每 ${tab.autoRefreshMin} 分钟刷新 · 剩余 ${mm}:${ss}`;
+    els.arStatusText.textContent = `此标签每 ${tab.autoRefreshMin} 分钟刷新 · 剩余 ${mm}:${ss}`;
   } else {
     els.autoRefreshBadge.classList.add('hidden');
-    els.arStatusText.textContent = '当前标签页未开启';
+    els.arStatusText.textContent = '此标签未开启自动刷新';
   }
 }
 
-function tickAutoRefreshAllTabs() {
+function tickEnabledTabAutoRefresh() {
   const now = Date.now();
   for (const tab of state.tabs) {
-    if (tab.webview && tab.url && tab.autoRefreshMin > 0 && tab.autoRefreshNextAt > 0) {
-      if (now >= tab.autoRefreshNextAt) {
-        try {
-          tab.webview.reload();
-        } catch {}
-        tab.autoRefreshNextAt = now + tab.autoRefreshMin * 60 * 1000;
-      }
-    }
+    if (!tab.webview || !tab.url || tab.hibernated || !(tab.autoRefreshMin > 0) || !(tab.autoRefreshNextAt > 0) || now < tab.autoRefreshNextAt) continue;
+    // Avoid interrupting an ongoing navigation; retry when the tab is ready.
+    if (tab.isLoading) continue;
+    tab.autoRefreshNextAt = now + tab.autoRefreshMin * 60 * 1000;
+    try { tab.webview.reload(); } catch {}
   }
   updateAutoRefreshUI();
 }
@@ -7662,12 +7838,7 @@ function bindEvents() {
 
   // 主进程发来的新标签页/搜索/图片查看/下载/证书警告/安全锁/标签右键事件
   api.onOpenNewTab((payload) => {
-    if (typeof payload === 'string') {
-      createTab(payload);
-    } else if (payload && payload.url) {
-      createTab(payload.url, { background: Boolean(payload.background) });
-      if (payload.background) showToast('已在后台新标签页打开链接', 'info');
-    }
+    if (createTabFromOpenRequest(payload) && payload?.background) showToast('已在后台新标签页打开链接', 'info');
   });
   api.onSearchText((text) => createTab(resolveNavigationInput(text)));
   api.onOpenImageViewer((url) => openImageViewer(url));
@@ -7702,7 +7873,8 @@ function bindEvents() {
   });
   api.onRequestUnlockFill(({ accountId, wcId }) => {
     openVaultLockModal('auto', async () => {
-      await api.fillAccount({ wcId, accountId, autoSubmit: false });
+      const result = await api.fillAccount({ wcId, accountId, autoSubmit: false });
+      if (!result?.ok) showToast(result?.message || '账号填充失败', 'error');
     });
   });
   api.onTabContextAction(({ tabId, action }) => {
@@ -8239,16 +8411,18 @@ function bindEvents() {
         return;
       }
       await api.createBookmarkFolder(clean);
+      saveBookmarkIcon(clean);
       closeFolderModal();
       await refreshBookmarks();
       showToast(`已新建分组文件夹「${clean}」`, 'success');
     } else if (folderModalMode === 'rename' && folderRenameTarget) {
       if (clean !== folderRenameTarget) {
-        await api.renameBookmarkFolder(folderRenameTarget, clean);
-        await refreshBookmarks();
-        showToast(`分组已重命名为「${clean}」`, 'success');
+        if (!await api.renameBookmarkFolder(folderRenameTarget, clean)) return showToast('分组改名失败','error');
       }
+      saveBookmarkIcon(clean, folderRenameTarget);
       closeFolderModal();
+      await refreshBookmarks();
+      showToast('分组已保存','success');
     } else if (folderModalMode === 'ops-create') {
       await api.addOpsGroup(clean);
       closeFolderModal();
@@ -8314,6 +8488,7 @@ function bindEvents() {
     );
     if (!ok) return;
     const res = await api.deleteBookmarkFolder(target);
+    saveBookmarkIcon('', target);
     await refreshBookmarks();
     showToast(res.moved > 0 ? `已删除分组，${res.moved} 个书签已移回「常用」` : `已删除分组「${target}」`);
   });
@@ -8735,6 +8910,12 @@ function bindEvents() {
     const isHidden = els.autoRefreshPopover.classList.contains('hidden');
     closeAllPopovers();
     if (isHidden) {
+      const tab = getActiveTab();
+      if (!tab || !tab.webview || !tab.url) { showToast('请先打开网页'); return; }
+      autoRefreshTargetTabId = tab.id;
+      els.arCustomMin.value = String(tab.autoRefreshMin || 10);
+      const target = $('ar-target-tab');
+      if (target) { target.textContent = tab.title || tab.url; target.title = tab.url; }
       updateAutoRefreshUI();
       els.autoRefreshPopover.classList.remove('hidden');
     }
@@ -8796,13 +8977,13 @@ function bindEvents() {
         containerPopover.classList.add('hidden');
       }
       const fanPanel = $('container-fan-panel');
-      if (fanPanel && !fanPanel.classList.contains('hidden') && !fanPanel.contains(e.target) && !e.target.closest('.tab-container-stack')) {
+      if (fanPanel && !fanPanel.classList.contains('hidden') && !fanPanel.contains(e.target) && !e.target.closest?.('.tab-container-stack')) {
         fanPanel.classList.add('hidden');
       }
     });
     $('btn-cfan-close')?.addEventListener('click', () => $('container-fan-panel')?.classList.add('hidden'));
     $('btn-cfan-add-one')?.addEventListener('click', () => {
-      const containerTabs = getWorkspaceTabs().filter((t) => Boolean(t.containerId));
+      const containerTabs = getContainerTabs();
       const refTab = containerTabs.find((t) => t.id === state.activeTabId) || containerTabs[containerTabs.length - 1] || getActiveTab();
       const targetUrl = refTab && refTab.url ? refTab.url : '';
       createTab(targetUrl, { containerId: 'temp' });
@@ -8819,11 +9000,10 @@ function bindEvents() {
       }
       if (!e.ctrlKey && !e.altKey && !e.metaKey && e.key >= '1' && e.key <= '9') {
         const idx = Number(e.key) - 1;
-        const containerTabs = getWorkspaceTabs().filter((t) => Boolean(t.containerId));
+        const containerTabs = getContainerTabs();
         if (containerTabs[idx]) {
           e.preventDefault();
-          activateTab(containerTabs[idx].id);
-          fanPanel.classList.add('hidden');
+          selectContainerTab(containerTabs[idx].id);
         }
       }
     });
@@ -9325,6 +9505,7 @@ function bindEvents() {
       showToast(`已保存「${title}」到本地加密密码库`, 'success');
     }
     state.pendingCapture = null;
+    els.saveBannerPw.value = '';
     els.saveBanner.classList.add('hidden');
     await refreshVaultData();
   });
@@ -9347,13 +9528,16 @@ function bindEvents() {
       category: '默认'
     });
     state.pendingCapture = null;
+    els.saveBannerPw.value = '';
     els.saveBanner.classList.add('hidden');
     await refreshVaultData();
     showToast(`已另存为新账号「${title}」`, 'success');
   });
 
   const dismissSaveBanner = () => {
+    if (state.pendingCapture?.promptKey) quietSavePrompts.set(state.pendingCapture.promptKey,Date.now()+1800000);
     state.pendingCapture = null;
+    els.saveBannerPw.value = '';
     els.saveBanner.classList.add('hidden');
   };
   els.btnBannerDismiss.addEventListener('click', dismissSaveBanner);
@@ -10526,7 +10710,6 @@ function startBeijingClock() {
   const tick = () => {
     updateOffWorkCountdownUI();
     checkDailyPunchReminder();
-    tickAutoRefreshAllTabs();
     refreshVisibleTotpBadges();
   };
   tick();
@@ -10623,6 +10806,7 @@ function attachMacDockMagnifier(containerSelector, itemSelector, { axis = 'x', m
 
 // ==================== 初始化 ====================
 async function init() {
+  bindTabRail();
   if (state.isIncognito) {
     document.body.classList.add('is-incognito');
     if (els.incognitoBadge) els.incognitoBadge.classList.remove('hidden');
@@ -10633,6 +10817,7 @@ async function init() {
   attachMacDockMagnifier('.toolbar-right', '.icon-btn', { axis: 'x', maxScale: 1.32, radius: 96, liftPx: 3 });
   attachMacDockMagnifier('#bookmarks-tree', '.dock-bm-btn, .dock-folder-btn', { axis: 'y', maxScale: 1.24, radius: 90, liftPx: 2 });
   startBeijingClock();
+  setInterval(tickEnabledTabAutoRefresh, 1000);
   // 每 60 秒检查后台闲置标签页并自动休眠释放内存
   setInterval(hibernateIdleTabs, 60000);
   // 单轮并行拉取全部初始化数据，避免多次串行 IPC 阻塞首屏
@@ -10743,7 +10928,8 @@ async function init() {
         background: idx > 0,
         pinned: Boolean(t.pinned),
         workspaceId: wsExists ? t.workspaceId : state.activeWorkspaceId,
-        containerId: t.containerId || ''
+        containerId: t.containerId || '',
+        customLabel: t.customLabel || ''
       });
     });
     showToast(`已恢复上次打开的 ${savedTabs.length} 个网页标签`, 'success');

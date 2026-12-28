@@ -112,6 +112,16 @@ function normalizeServerUrl(rawUrl) {
   }
 }
 
+// ORBIT 当前团队服务从已确认的旧 HTTP 入口迁移至同一公网 IP 的 HTTPS。
+// 不重写其他团队的地址，不依赖远程重定向，不把令牌转交其他服务器。
+function normalizeTeamServerUrl(rawUrl) {
+  const base = normalizeServerUrl(rawUrl);
+  if (base === 'http://81.71.126.110:8390' || base === 'http://orbit.ygyzn.cn:8390' || base === 'http://orbit.ygyzn.cn') {
+    return 'https://81.71.126.110';
+  }
+  return base;
+}
+
 /**
  * 读取随安装包预置的可选 team-config.json（管理员分发给 8 人团队时可内置服务器地址与强制授权开关）
  */
@@ -135,5 +145,6 @@ module.exports = {
   getHardwareDeviceId,
   evaluateOfflineGrace,
   normalizeServerUrl,
+  normalizeTeamServerUrl,
   loadBundledTeamConfig
 };
