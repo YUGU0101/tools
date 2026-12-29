@@ -1,6 +1,6 @@
 ﻿# ORBIT 浏览器 · 一键生成干净团队分发包 (Windows PowerShell 5.1)
 param(
-  [string]$ServerUrl = "http://81.71.126.110:8390",
+  [string]$ServerUrl = "https://81.71.126.110",
   [string]$TeamName = "ORBIT 运维团队",
   [switch]$Silent
 )
