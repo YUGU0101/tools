@@ -2750,16 +2750,47 @@ handleTrusted('team:admin-publish-patch', async (_, { version, changelog = '' } 
   const base = normalizeTeamServerUrl(cfg.serverUrl);
   if (!base.startsWith('https://')) throw new Error('为保护管理员令牌，程序发布须使用 HTTPS；当前 HTTP 服务请使用本地 SSH 发布工具。');
   if (compareSemver(version, getCurrentAppVersion(__dirname)) <= 0) throw new Error('发布版本必须高于当前版本');
-  const chosen = await dialog.showOpenDialog({ title: '选择 ORBIT 发布签名私钥（仅在本机读取）', properties: ['openFile'], filters: [{name:'PEM 私钥',extensions:['pem']}] });
-  if (chosen.canceled || chosen.filePaths.length !== 1) throw new Error('已取消签名发布');
-  const keyPath = fs.realpathSync(chosen.filePaths[0]);
-  if (keyPath.toLowerCase().startsWith(fs.realpathSync(__dirname).toLowerCase() + path.sep)) throw new Error('签名私钥必须保存在程序目录之外');
-  if (fs.statSync(keyPath).size > 16384) throw new Error('私钥文件大小无效');
+  const appRealPrefix = fs.realpathSync(__dirname).toLowerCase() + path.sep;
+  const defaultKeyDir = path.join(os.homedir(), '.orbit-keys');
+  const defaultKeyPath = path.join(defaultKeyDir, 'patch-private-key.pem');
+  let keyPath = '';
+  let pickedManually = false;
+
+  if (fs.existsSync(defaultKeyPath)) {
+    const resolvedDef = fs.realpathSync(defaultKeyPath);
+    if (!resolvedDef.toLowerCase().startsWith(appRealPrefix) && fs.statSync(resolvedDef).size <= 16384) {
+      keyPath = resolvedDef;
+    }
+  }
+
+  if (!keyPath) {
+    const chosen = await dialog.showOpenDialog({
+      title: '首次发布：请选择 ORBIT 发布签名私钥（后续将自动记住免重复选择）',
+      properties: ['openFile'],
+      filters: [{ name: 'PEM 私钥', extensions: ['pem'] }]
+    });
+    if (chosen.canceled || chosen.filePaths.length !== 1) throw new Error('已取消签名发布');
+    keyPath = fs.realpathSync(chosen.filePaths[0]);
+    if (keyPath.toLowerCase().startsWith(appRealPrefix)) throw new Error('签名私钥必须保存在程序目录之外');
+    if (fs.statSync(keyPath).size > 16384) throw new Error('私钥文件大小无效');
+    pickedManually = true;
+  }
+
   const signingKey = fs.readFileSync(keyPath);
   const trustedKey = fs.readFileSync(path.join(__dirname, 'src', 'patch-public-key.pem'));
   let built;
-  try { built = buildAppPatchZip(__dirname, version, { signingKey, trustedKey }); }
-  finally { signingKey.fill(0); }
+  try {
+    built = buildAppPatchZip(__dirname, version, { signingKey, trustedKey });
+    // 首次手动选择并验签通过后，自动归档到用户目录 ~/.orbit-keys/patch-private-key.pem，以后一键直发
+    if (pickedManually) {
+      try {
+        fs.mkdirSync(defaultKeyDir, { recursive: true });
+        fs.writeFileSync(defaultKeyPath, signingKey);
+      } catch {}
+    }
+  } finally {
+    signingKey.fill(0);
+  }
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 45000);
