@@ -1273,10 +1273,40 @@ function decodeQrFromNativeImage(img) {
     rgba[i + 3] = bgra[i + 3]; // A
   }
   const result = jsQR(rgba, width, height, { inversionAttempts: 'attemptBoth' });
-  if (!result || !result.data) {
-    throw new Error('未能在图片中识别出二维码，请确保二维码清晰完整（避免反光或裁剪掉白边）');
+  if (result && result.data) {
+    return result.data;
   }
-  return result.data;
+
+  // 兜底增强：针对小分辨率高密度二维码（如手机截屏），自动 2 倍放大 + 二值化多阈值重试
+  const scale = maxDim < 700 ? 2 : 1;
+  const ow = width * scale;
+  const oh = height * scale;
+  for (const th of [128, 155, 105]) {
+    const bin = new Uint8ClampedArray(ow * oh * 4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const si = (y * width + x) * 4;
+        const gray = (rgba[si] * 77 + rgba[si + 1] * 150 + rgba[si + 2] * 29) >> 8;
+        const v = gray < th ? 0 : 255;
+        if (scale === 1) {
+          bin[si] = bin[si + 1] = bin[si + 2] = v;
+          bin[si + 3] = 255;
+        } else {
+          for (let dy = 0; dy < scale; dy++) {
+            for (let dx = 0; dx < scale; dx++) {
+              const di = ((y * scale + dy) * ow + (x * scale + dx)) * 4;
+              bin[di] = bin[di + 1] = bin[di + 2] = v;
+              bin[di + 3] = 255;
+            }
+          }
+        }
+      }
+    }
+    const retry = jsQR(bin, ow, oh, { inversionAttempts: 'dontInvert' });
+    if (retry && retry.data) return retry.data;
+  }
+
+  throw new Error('未能在图片中识别出二维码，请确保二维码清晰完整（避免反光或裁剪掉白边）');
 }
 
 function attachPreviewCodes(entries) {

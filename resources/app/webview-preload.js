@@ -408,7 +408,7 @@ function isMaskedPlaceholderPassword(val) {
 function emitCapturedCredentials(scope) {
   if(!scope)return;
   const fields=[...scope.querySelectorAll('input')].filter(el=>el.type==='password' && !el.disabled && !el.readOnly &&
-    isVisible(el) && !isOtpOrCaptchaField(el) && (scope.tagName==='FORM'?el.form===scope:!el.form));
+    isVisible(el) && !isOtpOrCaptchaField(el) && (scope.tagName==='FORM'?el.form===scope:true));
   const pw=fields.at(-1);
   if(!pw || !editedPasswords.has(pw) || !pw.value || isMaskedPlaceholderPassword(pw.value))return;
   if(fields.length>1 && fields.at(-2).value!==pw.value && pw.autocomplete!=='new-password')return;
@@ -460,6 +460,9 @@ function attachListenersToDoc(doc) {
           const end = typeof target.selectionEnd === 'number' ? target.selectionEnd : cur.length;
           const nextVal = cur.slice(0, start) + text + cur.slice(end);
           setNativeValue(target, nextVal);
+          if (nextVal && isVisible(target) && !isOtpOrCaptchaField(target)) {
+            editedPasswords.add(target);
+          }
           try {
             const pos = start + text.length;
             target.setSelectionRange(pos, pos);
@@ -491,7 +494,7 @@ function attachListenersToDoc(doc) {
     const btn=e.target.closest?.('button,input[type="submit"],input[type="button"],[role="button"],a,.el-button,.ant-btn,[class*="btn"]');
     if(!btn)return;
     const label=(btn.innerText||btn.value||btn.getAttribute('aria-label')||'').replace(/\s/g,'');
-    if(/^(?:立即|确认|安全|账号|密码)?(?:登录|登陆|注册|创建账号|修改密码|重置密码|更改密码|连接|signin|signup|register|login|connect|changepassword|resetpassword)$/i.test(label))
+    if(/^(?:立即|确认|确定|安全|账号|密码|验证|一键)?(?:登录|登陆|进入系统|注册|创建账号|修改密码|重置密码|更改密码|连接|signin|signup|register|login|connect|continue|changepassword|resetpassword)$/i.test(label))
       emitCapturedCredentials(scopeOf(btn));
   },true);
 
@@ -1216,4 +1219,31 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
   documents(document,[]);
   window.addEventListener('DOMContentLoaded',()=>documents(document,[]));
   window.addEventListener('pagehide',stop);
+})();
+
+// ==================== 堡垒机 HTML5 远程桌面 (Guacamole / isomp-protocol) 自动尺寸重协商 ====================
+(() => {
+  const isRemoteDesktopPage = () => /\/isomp-protocol\/|guacamole|webssh|rdp|vnc/i.test(location.href);
+  const triggerResizeSync = () => {
+    try {
+      window.dispatchEvent(new Event('resize'));
+    } catch {}
+  };
+  if (typeof ipcRenderer !== 'undefined' && ipcRenderer && typeof ipcRenderer.on === 'function') {
+    ipcRenderer.on('viewport:sync-size', () => {
+      if (!isRemoteDesktopPage()) return;
+      setTimeout(triggerResizeSync, 60);
+      setTimeout(triggerResizeSync, 320);
+    });
+  }
+  window.addEventListener('load', () => {
+    if (!isRemoteDesktopPage()) return;
+    setTimeout(triggerResizeSync, 350);
+    setTimeout(triggerResizeSync, 1000);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && isRemoteDesktopPage()) {
+      setTimeout(triggerResizeSync, 120);
+    }
+  });
 })();

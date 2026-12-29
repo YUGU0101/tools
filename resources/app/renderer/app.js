@@ -33,9 +33,9 @@ const state = {
   opsPageSize: (() => {
     try {
       const v = Number(localStorage.getItem('orbit-ops-page-size'));
-      return [0, 12, 15, 20].includes(v) ? v : 15;
+      return [0, 9, 12, 15, 20].includes(v) ? v : 9;
     } catch {
-      return 15;
+      return 9;
     }
   })(),
   accounts: [],
@@ -68,7 +68,7 @@ const state = {
   zappedSelectors: {}, // host -> string[]
   zapperActive: false,
   opsBoard: { groups: [], items: [], todos: [], snippets: [] },
-  opsActiveGroup: '全部',
+  opsActiveGroup: '__chill__',
   opsSearchQuery: '',
   opsSnippetCat: '全部',
   opsSnippetQuery: '',
@@ -1358,6 +1358,13 @@ function switchToTab(id) {
     if (t.webview) {
       t.webview.classList.toggle('active', t.id === id);
     }
+  }
+  if (active && active.webview && typeof setTimeout === 'function') {
+    setTimeout(() => {
+      try {
+        active.webview.send('viewport:sync-size');
+      } catch {}
+    }, 80);
   }
 
   const isHome = !active;
@@ -3672,44 +3679,213 @@ function updateOpsBatchBarUI() {
   }
 }
 
+// ==================== 「今日轻享」轻松治愈画布（替代首屏密密麻麻文档） ====================
+const ORBIT_CHILL_QUOTES = [
+  { text: '慢一点也没关系，系统稳稳跑着，你也在稳稳发光。', tag: '今日慢节奏' },
+  { text: '今天的目标很简单：不背锅、不加班、准点下班喝杯好喝的。', tag: '打工人准则' },
+  { text: '重启能解决 90% 的问题，深呼吸和一杯热茶能解决剩下的 10%。', tag: '运维哲学' },
+  { text: '服务器需要定期巡检，你的好心情也需要每天充充电。', tag: '能量补给' },
+  { text: '所有没报警的安静时刻，都是你过去细心排查换来的底气。', tag: '给自己的赞' },
+  { text: '风平浪静就是运维界最高级别的浪漫，祝你今天 0 告警。', tag: '今日祈福' },
+  { text: '工作是做不完的，但今天的晚风和落日只出现这一次。', tag: '下班倒计时' },
+  { text: '遇到棘手问题先别慌，站起来接杯水，答案常常在路上冒出来。', tag: '松弛感' },
+  { text: '把复杂的留给脚本，把轻松的留给自己。', tag: '效率哲学' },
+  { text: '生活不是 24 小时高可用集群，偶尔也要允许自己低功耗运行。', tag: '放空一下' },
+  { text: '别盯着进度条焦虑啦，抬头看看窗外，今天天气不错。', tag: '护眼提醒' },
+  { text: '代码和工单都有边界，但你的快乐没有上限。', tag: '好心情' },
+  { text: '备份做好了，心就定了一半；咖啡泡好了，今天稳了一大半。', tag: '开工仪式' },
+  { text: '今天也是顺顺利利、全绿无报错的一天。', tag: '全绿通行' }
+];
+
+const ORBIT_ALMANAC_GOOD = [
+  '喝杯热咖啡 / 奶茶',
+  '伸个懒腰护颈椎',
+  '准点打卡下班',
+  '把好用的脚本存进库',
+  '提前做好数据备份',
+  '听一首喜欢的歌',
+  '午休小睡 15 分钟',
+  '和同事分享一条段子'
+];
+
+const ORBIT_ALMANAC_AVOID = [
+  '周五 17:30 动生产环境',
+  '不看日志凭感觉猜原因',
+  '连续久坐不喝水',
+  '没做备份直接覆盖文件',
+  '带着焦虑过完今天',
+  '在非必要细节上内耗'
+];
+
+let chillQuoteOffset = 0;
+
+function computeWorkdayProgress() {
+  const now = new Date();
+  const dow = now.getDay();
+  const isWeekend = dow === 0 || dow === 6;
+  const offStr = (state.settings && state.settings.offWorkTime) || '18:00';
+  const m = String(offStr).match(/^(\d{1,2}):(\d{2})$/);
+  const offH = m ? Number(m[1]) : 18;
+  const offM = m ? Number(m[2]) : 0;
+  const startMin = 9 * 60;
+  const endMin = offH * 60 + offM;
+  const curMin = now.getHours() * 60 + now.getMinutes();
+
+  if (isWeekend && state.settings?.offWorkWeekends !== false) {
+    return { pct: 100, statusText: '周末愉快 · 尽情享受自由时光', remainText: '今日免搬砖 🎉', offStr };
+  }
+  if (curMin >= endMin) {
+    return { pct: 100, statusText: '今日搬砖圆满收工！', remainText: `已过下班时间 ${offStr} ✨`, offStr };
+  }
+  if (curMin <= startMin) {
+    const diff = endMin - curMin;
+    return {
+      pct: 0,
+      statusText: '元气满满的新一天即将开始',
+      remainText: `距 ${offStr} 下班还有 ${Math.floor(diff / 60)} 小时 ${diff % 60} 分`,
+      offStr
+    };
+  }
+  const pct = Math.min(99, Math.max(1, Math.round(((curMin - startMin) / Math.max(1, endMin - startMin)) * 100)));
+  const remain = endMin - curMin;
+  return {
+    pct,
+    statusText: `今日搬砖进度 ${pct}%`,
+    remainText: `距 ${offStr} 下班还有 ${Math.floor(remain / 60)} 小时 ${remain % 60} 分`,
+    offStr
+  };
+}
+
+function renderOrbitChillHome(container, groups, itemsCount) {
+  const today = new Date();
+  const daySeed = today.getFullYear() * 1000 + (today.getMonth() + 1) * 40 + today.getDate();
+  const qIdx = (daySeed + chillQuoteOffset) % ORBIT_CHILL_QUOTES.length;
+  const quote = ORBIT_CHILL_QUOTES[qIdx];
+  const prog = computeWorkdayProgress();
+
+  const good1 = ORBIT_ALMANAC_GOOD[daySeed % ORBIT_ALMANAC_GOOD.length];
+  const good2 = ORBIT_ALMANAC_GOOD[(daySeed + 3) % ORBIT_ALMANAC_GOOD.length];
+  const avoid1 = ORBIT_ALMANAC_AVOID[daySeed % ORBIT_ALMANAC_AVOID.length];
+
+  let lunarText = '';
+  let festText = '';
+  try {
+    const cal = window.VaultCalendar && window.VaultCalendar.getTodayInfo ? window.VaultCalendar.getTodayInfo() : null;
+    if (cal) {
+      lunarText = [cal.lunarDateText || cal.lunarText || '', cal.solarTerm || ''].filter(Boolean).join(' · ');
+      festText = cal.countdownText || cal.festivalCountdown || '';
+    }
+  } catch {}
+  if (!festText) {
+    festText = ($('nt-festival-countdown')?.textContent || '').trim();
+  }
+
+  const firstDocGroup = groups[0] || '全部';
+  const wrap = document.createElement('div');
+  wrap.className = 'orbit-chill-home';
+  wrap.innerHTML = `
+    <div class="orbit-chill-quote-card">
+      <div class="orbit-chill-quote-head">
+        <span class="orbit-chill-tag">✨ ${escapeHtml(quote.tag)}</span>
+        <button type="button" class="orbit-chill-shuffle" id="btn-chill-next-quote" title="随机换一句轻松语录">↻ 换一句</button>
+      </div>
+      <div class="orbit-chill-quote-text">“${escapeHtml(quote.text)}”</div>
+    </div>
+
+    <div class="orbit-chill-grid">
+      <div class="orbit-chill-card">
+        <div class="orbit-chill-card-head">
+          <span class="orbit-chill-card-title">⏳ ${escapeHtml(prog.statusText)}</span>
+          ${festText ? `<span class="orbit-chill-fest-pill">${escapeHtml(festText)}</span>` : ''}
+        </div>
+        <div class="orbit-chill-prog-track">
+          <div class="orbit-chill-prog-fill" style="width:${prog.pct}%;"></div>
+        </div>
+        <div class="orbit-chill-card-sub">${escapeHtml(prog.remainText)}</div>
+      </div>
+
+      <div class="orbit-chill-card">
+        <div class="orbit-chill-card-head">
+          <span class="orbit-chill-card-title">🌿 今日轻黄历</span>
+          ${lunarText ? `<span class="orbit-chill-lunar">${escapeHtml(lunarText)}</span>` : ''}
+        </div>
+        <div class="orbit-chill-almanac">
+          <div class="orbit-alm-row"><span class="orbit-alm-badge good">宜</span><span>${escapeHtml(good1)} · ${escapeHtml(good2)}</span></div>
+          <div class="orbit-alm-row"><span class="orbit-alm-badge avoid">忌</span><span>${escapeHtml(avoid1)}</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="orbit-chill-foot-hint">
+      <span>需要查看工作资料时，点击上方分组标签即可一键切入（当前共 ${itemsCount} 篇在线文档）</span>
+      <button type="button" class="link-btn" id="btn-chill-goto-docs">直达「${escapeHtml(firstDocGroup)}」→</button>
+    </div>
+  `;
+
+  wrap.querySelector('#btn-chill-next-quote')?.addEventListener('click', () => {
+    chillQuoteOffset += 1;
+    renderOpsGroupsAndCards();
+  });
+  wrap.querySelector('#btn-chill-goto-docs')?.addEventListener('click', () => {
+    state.opsActiveGroup = firstDocGroup;
+    state.opsPage = 1;
+    renderOpsGroupsAndCards();
+  });
+
+  container.appendChild(wrap);
+}
+
 function renderOpsGroupsAndCards() {
   if (!els.opsGroupTabs || !els.opsCardsContainer) return;
   const groups = state.opsBoard.groups || [];
   const items = state.opsBoard.items || [];
   const q = state.opsSearchQuery.trim().toLowerCase();
 
-  if (state.opsActiveGroup !== '全部' && !groups.includes(state.opsActiveGroup)) {
+  // 若正在搜索或进入批量分组模式，自动切到「全部」展示文档
+  if ((q || state.opsBatchMode) && state.opsActiveGroup === '__chill__') {
     state.opsActiveGroup = '全部';
   }
+  if (state.opsActiveGroup !== '__chill__' && state.opsActiveGroup !== '全部' && !groups.includes(state.opsActiveGroup)) {
+    state.opsActiveGroup = '__chill__';
+  }
 
-  // 渲染顶部分组标签条（支持直接拖拽卡片到分组标签上移动）
+  // 渲染顶部分组标签条（首个为「✨ 今日轻享」，点击其他标签切到对应在线文档）
   els.opsGroupTabs.innerHTML = '';
-  const tabNames = ['全部', ...groups];
+  const tabNames = ['__chill__', '全部', ...groups];
   for (const name of tabNames) {
-    const count = name === '全部' ? items.length : items.filter((i) => i.group === name).length;
     const btn = document.createElement('button');
     btn.className = `ops-group-tab ${state.opsActiveGroup === name ? 'active' : ''}`;
-    btn.textContent = `${name} ${count}`;
-    if (name !== '全部') {
-      btn.title = `点击查看「${name}」· 支持将下方卡片直接拖到此标签移入`;
-      btn.addEventListener('dragover', (e) => {
-        if (!state.draggingOpsItemId) return;
-        e.preventDefault();
-        btn.classList.add('drag-over');
-      });
-      btn.addEventListener('dragleave', () => btn.classList.remove('drag-over'));
-      btn.addEventListener('drop', async (e) => {
-        e.preventDefault();
-        btn.classList.remove('drag-over');
-        const draggedId = state.draggingOpsItemId || e.dataTransfer?.getData('text/plain');
-        state.draggingOpsItemId = null;
-        const targetItem = (state.opsBoard.items || []).find((i) => i.id === draggedId);
-        if (targetItem) await moveOpsItemToGroup(targetItem, name);
-      });
+    if (name === '__chill__') {
+      btn.textContent = '✨ 今日轻享';
+      btn.title = '轻松愉快的主页面（需要看文档时点右侧分组标签切换）';
+    } else {
+      const count = name === '全部' ? items.length : items.filter((i) => i.group === name).length;
+      btn.textContent = name === '全部' ? `全部文档 ${count}` : `${name} ${count}`;
+      if (name !== '全部') {
+        btn.title = `点击查看「${name}」· 支持将卡片拖到此标签移入`;
+        btn.addEventListener('dragover', (e) => {
+          if (!state.draggingOpsItemId) return;
+          e.preventDefault();
+          btn.classList.add('drag-over');
+        });
+        btn.addEventListener('dragleave', () => btn.classList.remove('drag-over'));
+        btn.addEventListener('drop', async (e) => {
+          e.preventDefault();
+          btn.classList.remove('drag-over');
+          const draggedId = state.draggingOpsItemId || e.dataTransfer?.getData('text/plain');
+          state.draggingOpsItemId = null;
+          const targetItem = (state.opsBoard.items || []).find((i) => i.id === draggedId);
+          if (targetItem) await moveOpsItemToGroup(targetItem, name);
+        });
+      }
     }
     btn.addEventListener('click', () => {
       state.opsActiveGroup = name;
       state.opsPage = 1;
+      if (name === '__chill__' && state.opsBatchMode) {
+        state.opsBatchMode = false;
+        state.opsSelectedIds.clear();
+      }
       renderOpsGroupsAndCards();
     });
     els.opsGroupTabs.appendChild(btn);
@@ -3717,14 +3893,20 @@ function renderOpsGroupsAndCards() {
 
   updateOpsBatchBarUI();
 
+  els.opsCardsContainer.innerHTML = '';
+
+  // 默认首屏：「✨ 今日轻享」轻松治愈画布
+  if (state.opsActiveGroup === '__chill__') {
+    renderOrbitChillHome(els.opsCardsContainer, groups, items.length);
+    return;
+  }
+
   // 过滤卡片
   const filtered = items.filter((item) => {
     if (state.opsActiveGroup !== '全部' && item.group !== state.opsActiveGroup) return false;
     if (!q) return true;
     return `${item.title} ${item.url} ${item.group} ${item.note || ''}`.toLowerCase().includes(q);
   });
-
-  els.opsCardsContainer.innerHTML = '';
   if (items.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'ops-empty-hero';
@@ -3827,7 +4009,7 @@ function renderOpsGroupsAndCards() {
     const badge = detectOpsDocType(item.url);
     const subText = item.note
       ? item.note
-      : state.opsActiveGroup === '全部' && item.group
+      : state.opsActiveGroup === '全部' && item.group && item.group !== '常用在线文档'
       ? `${badge.label} · ${item.group}`
       : badge.label;
     const isSelected = state.opsBatchMode && state.opsSelectedIds.has(item.id);
@@ -3915,8 +4097,8 @@ function renderOpsGroupsAndCards() {
   gridWrap.appendChild(grid);
   els.opsCardsContainer.appendChild(gridWrap);
 
-  // 分页与显示模式栏（多于 12 张或处于分页模式时展示，避免看板被无限拉长）
-  if (filtered.length > 12 || totalPages > 1 || isScrollAll) {
+  // 分页与显示模式栏（多于 9 张或处于分页模式时展示，避免看板被无限拉长）
+  if (filtered.length > 9 || totalPages > 1 || isScrollAll) {
     const pager = document.createElement('div');
     pager.className = 'ops-pager-bar';
     const infoText = isScrollAll
@@ -3933,9 +4115,9 @@ function renderOpsGroupsAndCards() {
             : ''
         }
         <select class="ops-page-size-select" title="切换每页卡片数或内部滚动模式">
+          <option value="9" ${pageSize === 9 ? 'selected' : ''}>每页 9 张（宽松）</option>
           <option value="12" ${pageSize === 12 ? 'selected' : ''}>每页 12 张</option>
           <option value="15" ${pageSize === 15 ? 'selected' : ''}>每页 15 张</option>
-          <option value="20" ${pageSize === 20 ? 'selected' : ''}>每页 20 张</option>
           <option value="0" ${pageSize === 0 ? 'selected' : ''}>全部（内部滚动）</option>
         </select>
       </div>
@@ -4328,7 +4510,7 @@ function openOpsItemModal(item = null, defaultGroup = '') {
     els.opsItemId.value = '';
     els.opsItemTitle.value = '';
     els.opsItemUrl.value = '';
-    els.opsItemGroup.value = defaultGroup || (state.opsActiveGroup !== '全部' ? state.opsActiveGroup : firstGroup);
+    els.opsItemGroup.value = defaultGroup || (state.opsActiveGroup !== '全部' && state.opsActiveGroup !== '__chill__' ? state.opsActiveGroup : firstGroup);
     els.opsItemNote.value = '';
   }
   els.opsItemModal.classList.remove('hidden');
@@ -4341,7 +4523,7 @@ function closeOpsItemModal() {
 
 function openOpsBulkModal() {
   const firstGroup = (state.opsBoard.groups && state.opsBoard.groups[0]) || '常用在线文档';
-  els.opsBulkGroup.value = state.opsActiveGroup !== '全部' ? state.opsActiveGroup : firstGroup;
+  els.opsBulkGroup.value = state.opsActiveGroup !== '全部' && state.opsActiveGroup !== '__chill__' ? state.opsActiveGroup : firstGroup;
   els.opsBulkText.value = '';
   els.opsBulkModal.classList.remove('hidden');
   els.opsBulkText.focus();
@@ -5957,6 +6139,64 @@ async function syncTeamAnnouncementsToNotifications() {
       showToast(`收到 ${newCount} 条新的团队公告，点击顶部铃铛查看`, 'success');
     }
   } catch {}
+}
+
+function switchOrbitRightTab(tabName = 'scripts') {
+  const valid = ['scripts', 'todos', 'memo', 'tools'].includes(tabName) ? tabName : 'scripts';
+  document.querySelectorAll('.orbit-right-tab[data-right-tab]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.rightTab === valid);
+  });
+  const map = {
+    scripts: $('orbit-scripts-panel'),
+    todos: $('orbit-todos-panel'),
+    memo: $('orbit-memo-panel'),
+    tools: $('orbit-tools-panel')
+  };
+  Object.entries(map).forEach(([k, el]) => {
+    if (el) el.classList.toggle('hidden', k !== valid);
+  });
+  try {
+    localStorage.setItem('orbit-right-tab', valid);
+  } catch {}
+}
+
+function openOrbitQuickDrawer(tabName = 'scripts') {
+  switchOrbitRightTab(tabName);
+  $('orbit-quick-drawer-backdrop')?.classList.remove('hidden');
+  $('orbit-quick-drawer')?.classList.remove('hidden');
+  setTimeout(() => {
+    if (tabName === 'scripts') $('ops-snippet-search')?.focus();
+    else if (tabName === 'todos') $('ops-todo-input')?.focus();
+    else if (tabName === 'memo') $('ops-memo-textarea')?.focus();
+    else if (tabName === 'tools') $('ops-cidr-input')?.focus();
+  }, 60);
+}
+
+function closeOrbitQuickDrawer() {
+  $('orbit-quick-drawer-backdrop')?.classList.add('hidden');
+  $('orbit-quick-drawer')?.classList.add('hidden');
+}
+
+function bindOrbitRightTabs() {
+  $('orbit-right-tabs')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.orbit-right-tab[data-right-tab]');
+    if (!btn) return;
+    switchOrbitRightTab(btn.dataset.rightTab || 'scripts');
+  });
+
+  document.querySelectorAll('[data-open-quick-drawer]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      openOrbitQuickDrawer(btn.dataset.openQuickDrawer || 'scripts');
+    });
+  });
+
+  $('btn-close-quick-drawer')?.addEventListener('click', closeOrbitQuickDrawer);
+  $('orbit-quick-drawer-backdrop')?.addEventListener('click', closeOrbitQuickDrawer);
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('orbit-quick-drawer') && !$('orbit-quick-drawer').classList.contains('hidden')) {
+      closeOrbitQuickDrawer();
+    }
+  });
 }
 
 function bindNotificationEvents() {
@@ -9793,9 +10033,8 @@ function bindEvents() {
         els.btnHistory.click();
       } else if (act === 'vault') {
         requestOpenVaultDrawer();
-      } else if (act === 'scripts' && els.orbitScriptsPanel) {
-        els.orbitScriptsPanel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        if (els.opsSnippetSearch) els.opsSnippetSearch.focus();
+      } else if (act === 'scripts') {
+        openOrbitQuickDrawer('scripts');
       } else if (act === 'toolbox') {
         openToolboxModal('calc');
       } else if (act === 'phonebook') {
@@ -10887,6 +11126,7 @@ async function init() {
   bindEvents();
   bindTeamEvents();
   bindNotificationEvents();
+  bindOrbitRightTabs();
   await Promise.all([refreshBookmarks(), refreshVaultData(), refreshOpsBoard()]);
   setTimeout(() => initTeamAuthOnStartup(), 600);
 

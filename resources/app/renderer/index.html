@@ -637,63 +637,79 @@
                   </div>
                 </header>
 
-                <!-- 富信息数据概览条（图标块 + 数字/标签同行 + 最近条目） -->
-                <section class="orbit-overview-strip" aria-label="工作空间概览">
-                  <button type="button" class="orbit-ov-card" id="ops-kpi-docs-btn">
-                    <span class="orbit-ov-ico">
-                      <svg viewBox="0 0 20 20" fill="none"><path d="M5.5 3.2H11.8L15 6.4V16.8H5.5V3.2Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><path d="M11.6 3.4V6.6H14.8M7.8 10H12.5M7.8 13H11.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
-                    </span>
-                    <div class="orbit-ov-body">
-                      <div class="orbit-ov-head">
-                        <strong id="ops-kpi-docs">0</strong>
-                        <span class="orbit-ov-label">文档与系统</span>
+                <!-- 极简一行：轻状态摘要 + 4 个一键滑出快捷工具胶囊（首页零堆叠） -->
+                <div class="orbit-calm-bar">
+                  <section class="orbit-overview-strip" aria-label="工作空间概览">
+                    <button type="button" class="orbit-ov-card" id="ops-kpi-docs-btn">
+                      <span class="orbit-ov-ico">
+                        <svg viewBox="0 0 20 20" fill="none"><path d="M5.5 3.2H11.8L15 6.4V16.8H5.5V3.2Z" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"/><path d="M11.6 3.4V6.6H14.8M7.8 10H12.5M7.8 13H11.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+                      </span>
+                      <div class="orbit-ov-body">
+                        <div class="orbit-ov-head">
+                          <strong id="ops-kpi-docs">0</strong>
+                          <span class="orbit-ov-label">文档</span>
+                        </div>
+                        <span id="ops-kpi-docs-sub" class="orbit-ov-sub">支持微信群公告批量导入</span>
                       </div>
-                      <span id="ops-kpi-docs-sub" class="orbit-ov-sub">支持微信群公告批量导入</span>
-                    </div>
-                  </button>
-                  <button type="button" class="orbit-ov-card" id="ops-kpi-todos-btn">
-                    <span class="orbit-ov-ico">
-                      <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="6.8" stroke="currentColor" stroke-width="1.45"/><path d="M7.2 10.2L9.1 12.1L13 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                    </span>
-                    <div class="orbit-ov-body">
-                      <div class="orbit-ov-head">
-                        <strong id="ops-kpi-todos">0</strong>
-                        <span class="orbit-ov-label">待处理事项</span>
+                    </button>
+                    <button type="button" class="orbit-ov-card" id="ops-kpi-todos-btn" data-open-quick-drawer="todos">
+                      <span class="orbit-ov-ico">
+                        <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="6.8" stroke="currentColor" stroke-width="1.45"/><path d="M7.2 10.2L9.1 12.1L13 8" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </span>
+                      <div class="orbit-ov-body">
+                        <div class="orbit-ov-head">
+                          <strong id="ops-kpi-todos">0</strong>
+                          <span class="orbit-ov-label">待办</span>
+                        </div>
+                        <span id="ops-kpi-todos-sub" class="orbit-ov-sub">今日无待办事项</span>
                       </div>
-                      <span id="ops-kpi-todos-sub" class="orbit-ov-sub">今日无待办事项</span>
-                    </div>
-                  </button>
-                  <button type="button" class="orbit-ov-card" id="ops-kpi-snippets-btn">
-                    <span class="orbit-ov-ico">
-                      <svg viewBox="0 0 20 20" fill="none"><path d="M7.2 7L4 10L7.2 13M12.8 7L16 10L12.8 13M11 5.5L9 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                    </span>
-                    <div class="orbit-ov-body">
-                      <div class="orbit-ov-head">
-                        <strong id="ops-kpi-snippets">0</strong>
-                        <span class="orbit-ov-label">脚本与命令</span>
+                    </button>
+                    <button type="button" class="orbit-ov-card" id="ops-kpi-snippets-btn" data-open-quick-drawer="scripts">
+                      <span class="orbit-ov-ico">
+                        <svg viewBox="0 0 20 20" fill="none"><path d="M7.2 7L4 10L7.2 13M12.8 7L16 10L12.8 13M11 5.5L9 14.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      </span>
+                      <div class="orbit-ov-body">
+                        <div class="orbit-ov-head">
+                          <strong id="ops-kpi-snippets">0</strong>
+                          <span class="orbit-ov-label">脚本</span>
+                        </div>
+                        <span id="ops-kpi-snippets-sub" class="orbit-ov-sub">点击直达一键复制命令</span>
                       </div>
-                      <span id="ops-kpi-snippets-sub" class="orbit-ov-sub">点击直达一键复制命令</span>
-                    </div>
-                  </button>
-                  <button type="button" class="orbit-ov-card accent-card" id="ops-kpi-vault-btn" title="点击打开本地加密密码库">
-                    <span class="orbit-ov-ico">
-                      <svg viewBox="0 0 20 20" fill="none"><rect x="4.5" y="9" width="11" height="7.5" rx="2" stroke="currentColor" stroke-width="1.45"/><path d="M7.2 9V6.8A2.8 2.8 0 0 1 12.8 6.8V9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
-                    </span>
-                    <div class="orbit-ov-body">
-                      <div class="orbit-ov-head">
-                        <strong id="ops-kpi-accounts">0</strong>
-                        <span class="orbit-ov-label">加密账号</span>
+                    </button>
+                    <button type="button" class="orbit-ov-card accent-card" id="ops-kpi-vault-btn" title="点击打开本地加密密码库">
+                      <span class="orbit-ov-ico">
+                        <svg viewBox="0 0 20 20" fill="none"><rect x="4.5" y="9" width="11" height="7.5" rx="2" stroke="currentColor" stroke-width="1.45"/><path d="M7.2 9V6.8A2.8 2.8 0 0 1 12.8 6.8V9" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"/></svg>
+                      </span>
+                      <div class="orbit-ov-body">
+                        <div class="orbit-ov-head">
+                          <strong id="ops-kpi-accounts">0</strong>
+                          <span class="orbit-ov-label">账号</span>
+                        </div>
+                        <span id="ops-kpi-accounts-sub" class="orbit-ov-sub">本机加密 · 点击查看账号</span>
                       </div>
-                      <span id="ops-kpi-accounts-sub" class="orbit-ov-sub">本机加密 · 点击查看账号</span>
-                    </div>
-                  </button>
-                </section>
+                    </button>
+                  </section>
 
-                <!-- 主区域 Bento：左右双独立瀑布列（消除列高差产生的空白断层） -->
-                <div class="orbit-bento">
-                  <!-- 左侧列：导航与文档看板（上）+ 运维快捷工具（下，紧贴无空隙） -->
+                  <div class="orbit-quick-triggers" aria-label="一键快捷抽屉">
+                    <button type="button" class="orbit-qt-btn" data-open-quick-drawer="scripts">
+                      <span>&lt;/&gt; 常用脚本</span>
+                    </button>
+                    <button type="button" class="orbit-qt-btn" data-open-quick-drawer="todos">
+                      <span>✓ 待办</span>
+                    </button>
+                    <button type="button" class="orbit-qt-btn" data-open-quick-drawer="memo">
+                      <span>✎ 速记</span>
+                    </button>
+                    <button type="button" class="orbit-qt-btn" data-open-quick-drawer="tools">
+                      <span>⚡ 快捷工具</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- 主区域：单列居中通透画布（只聚焦导航与文档 + 底部极轻版本条） -->
+                <div class="orbit-bento orbit-calm-stage">
                   <div class="orbit-left-stack">
-                    <section id="orbit-docs-panel" class="orbit-card orbit-docs-card">
+                    <section id="orbit-docs-panel" class="orbit-card orbit-docs-card orbit-calm-docs">
                       <div class="orbit-card-head">
                         <div class="orbit-card-title">
                           <span class="ops-section-icon accent">
@@ -727,47 +743,6 @@
                         </div>
                       </div>
                       <div id="ops-cards-container" class="ops-cards-container"></div>
-                    </section>
-
-                    <section class="orbit-card orbit-tools-card" aria-label="运维快捷工具">
-                      <div class="orbit-card-head">
-                        <div class="orbit-card-title">
-                          <span class="ops-section-icon accent">
-                            <svg viewBox="0 0 20 20" fill="none"><path d="M11 2.8L5.2 11.2H10L9 17.2L14.8 8.8H10L11 2.8Z" stroke="currentColor" stroke-width="1.55" stroke-linejoin="round"/></svg>
-                          </span>
-                          <span>运维快捷工具</span>
-                        </div>
-                        <button type="button" id="btn-open-toolbox-home" class="btn-primary-sm" title="打开智能计算器 / JSON / 文本对比 / 编解码百宝箱">
-                          计算器 &amp; 百宝箱 ↗
-                        </button>
-                      </div>
-                      <div class="orbit-tool-tiles">
-                        <button type="button" id="btn-ops-id-convert" class="orbit-tool-tile" title="输入 15 位一代身份证号自动转为 18 位二代身份证号（也支持 18 位校验）">
-                          <svg viewBox="0 0 20 20" fill="none"><rect x="2.6" y="4.2" width="14.8" height="11.6" rx="2.2" stroke="currentColor" stroke-width="1.5"/><circle cx="6.8" cy="9.2" r="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M4.6 13.2C5.1 12 6 11.5 6.8 11.5C7.6 11.5 8.5 12 9 13.2M11 8.4H15.2M11 11.6H14.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
-                          <strong class="orbit-tool-name">身份证 15→18</strong>
-                          <span class="orbit-tool-sub">一代转二代 · GB校验</span>
-                        </button>
-                        <button type="button" id="btn-ops-copy-uuid" class="orbit-tool-tile" title="生成并复制 UUID v4">
-                          <svg viewBox="0 0 20 20" fill="none"><rect x="3.5" y="4.5" width="13" height="11" rx="2.4" stroke="currentColor" stroke-width="1.5"/><path d="M6.8 8.5H13.2M6.8 11.5H10.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                          <strong class="orbit-tool-name">生成 UUID</strong>
-                          <span class="orbit-tool-sub">v4 · 一键复制</span>
-                        </button>
-                        <button type="button" id="btn-ops-copy-pw" class="orbit-tool-tile" title="生成并复制 16 位强密码">
-                          <svg viewBox="0 0 20 20" fill="none"><circle cx="7.2" cy="10" r="3" stroke="currentColor" stroke-width="1.5"/><path d="M10.2 10H16.5M14 10V12.4M16 10V11.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
-                          <strong class="orbit-tool-name">强密码</strong>
-                          <span class="orbit-tool-sub">16 位 · 含符号</span>
-                        </button>
-                        <button type="button" id="btn-ops-focus-cidr" class="orbit-tool-tile" title="一键查询本机公网出口 IP 与归属地">
-                          <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="6.8" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10H16.5M10 3.2C11.9 5.3 12.8 7.5 12.8 10C12.8 12.5 11.9 14.7 10 16.8C8.1 14.7 7.2 12.5 7.2 10C7.2 7.5 8.1 5.3 10 3.2Z" stroke="currentColor" stroke-width="1.35"/></svg>
-                          <strong class="orbit-tool-name">IP 归属地查询</strong>
-                          <span class="orbit-tool-sub">本机公网 · ISP / ASN</span>
-                        </button>
-                      </div>
-                      <div class="orbit-cidr-bar">
-                        <input id="ops-cidr-input" type="text" placeholder="输入 15 位一代身份证号转 18 位，或输入公网 IP / 域名查归属地（留空点查询查本机公网 IP）" autocomplete="off" />
-                        <button type="button" id="btn-ops-cidr-calc" class="btn-primary-sm">查询 / 转换</button>
-                      </div>
-                      <div id="ops-cidr-result" class="orbit-cidr-inline hidden"></div>
                     </section>
 
                     <!-- 维修资金系统版本与更新记录（默认折叠为单行精简条，点击展开） -->
@@ -805,83 +780,104 @@
                     </section>
                   </div>
 
-                  <!-- 右侧列：常用脚本库（上）+ 今日运维待办（中）+ 运维速记（下） -->
-                  <div class="orbit-right-stack">
-                    <!-- 常用脚本库 -->
-                    <section id="orbit-scripts-panel" class="orbit-card orbit-scripts-card">
-                      <div class="orbit-card-head">
-                        <div class="orbit-card-title">
-                          <span class="ops-section-icon accent">
-                            <svg viewBox="0 0 20 20" fill="none"><path d="M7 6.8L3.6 10L7 13.2M13 6.8L16.4 10L13 13.2" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                          </span>
-                          <span>常用脚本库</span>
-                          <span id="ops-snippet-count" class="ops-count-badge">0</span>
-                        </div>
-                        <div class="ops-toolbar-acts">
-                          <button id="btn-ops-add-snippet-cat" class="btn-ghost-sm" title="新建脚本分类">+ 分类</button>
-                          <button id="btn-ops-add-snippet" class="btn-primary-sm">+ 新建脚本</button>
-                        </div>
+                  <!-- 右侧按需滑出快捷抽屉（默认收起，保持首页极致清爽） -->
+                  <div id="orbit-quick-drawer-backdrop" class="orbit-qd-backdrop hidden"></div>
+                  <aside id="orbit-quick-drawer" class="orbit-quick-drawer glass-panel hidden" aria-label="运维快捷工具抽屉">
+                    <div class="orbit-qd-header">
+                      <div class="orbit-right-tabs" id="orbit-right-tabs" role="tablist">
+                        <button type="button" class="orbit-right-tab active" data-right-tab="scripts">
+                          <span>常用脚本</span>
+                          <span id="ops-snippet-count" class="orbit-rt-badge">0</span>
+                        </button>
+                        <button type="button" class="orbit-right-tab" data-right-tab="todos">
+                          <span>待办</span>
+                          <span id="ops-todo-count" class="orbit-rt-badge">0</span>
+                        </button>
+                        <button type="button" class="orbit-right-tab" data-right-tab="memo">
+                          <span>速记</span>
+                        </button>
+                        <button type="button" class="orbit-right-tab" data-right-tab="tools">
+                          <span>工具</span>
+                        </button>
                       </div>
-                      <div class="ops-snippet-controls">
-                        <div class="ops-search-mini">
-                          <svg viewBox="0 0 16 16" fill="none"><circle cx="7.2" cy="7.2" r="4.2" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 10.5L13.4 13.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                          <input id="ops-snippet-search" type="text" placeholder="搜索脚本标题、分类或命令内容…" autocomplete="off" />
+                      <button type="button" id="btn-close-quick-drawer" class="icon-btn" title="收起抽屉">
+                        <svg viewBox="0 0 16 16" fill="none"><path d="M4 4L12 12M12 4L4 12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                      </button>
+                    </div>
+
+                    <div class="orbit-qd-body">
+                      <!-- 面板 1：常用脚本库 -->
+                      <section id="orbit-scripts-panel" class="orbit-right-pane orbit-scripts-card">
+                        <div class="orbit-right-pane-acts">
+                          <div class="ops-search-mini" style="flex:1;">
+                            <svg viewBox="0 0 16 16" fill="none"><circle cx="7.2" cy="7.2" r="4.2" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 10.5L13.4 13.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
+                            <input id="ops-snippet-search" type="text" placeholder="搜索脚本标题、分类或命令…" autocomplete="off" />
+                          </div>
+                          <button id="btn-ops-add-snippet-cat" class="btn-ghost-sm" title="新建脚本分类">+ 分类</button>
+                          <button id="btn-ops-add-snippet" class="btn-ghost-sm" title="新建常用脚本">+ 脚本</button>
                         </div>
                         <div id="ops-snippet-cats" class="ops-snippet-cats"></div>
-                      </div>
-                      <div id="ops-snippet-list" class="ops-snippet-list"></div>
-                    </section>
+                        <div id="ops-snippet-list" class="ops-snippet-list"></div>
+                      </section>
 
-                    <!-- 今日运维待办（带顶部完成比例进度条） -->
-                    <section id="orbit-todos-panel" class="orbit-card orbit-todos-card">
-                      <div class="orbit-card-head">
-                        <div class="orbit-card-title">
-                          <span class="ops-section-icon accent">
-                            <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="7" stroke="currentColor" stroke-width="1.55"/><path d="M7 10.2L9.1 12.3L13.3 7.9" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                          </span>
-                          <span>今日运维待办</span>
-                          <span id="ops-todo-count" class="ops-count-badge">0</span>
+                      <!-- 面板 2：今日运维待办 -->
+                      <section id="orbit-todos-panel" class="orbit-right-pane orbit-todos-card hidden">
+                        <div class="orbit-todo-prog-row">
+                          <span id="ops-todo-pct" class="orbit-todo-pct">已完成 0 / 0</span>
+                          <div class="orbit-todo-progress-track" aria-hidden="true">
+                            <div id="ops-todo-progress-bar" class="orbit-todo-progress-bar"></div>
+                          </div>
+                          <button id="btn-ops-clear-done" class="link-btn">清空已完成</button>
                         </div>
-                        <button id="btn-ops-clear-done" class="link-btn">清空已完成</button>
-                      </div>
-                      <div class="orbit-todo-prog-row">
-                        <span id="ops-todo-pct" class="orbit-todo-pct">已完成 0 / 0</span>
-                        <div class="orbit-todo-progress-track" aria-hidden="true">
-                          <div id="ops-todo-progress-bar" class="orbit-todo-progress-bar"></div>
-                        </div>
-                      </div>
-                      <form id="ops-todo-form" class="ops-todo-form">
-                        <input id="ops-todo-input" type="text" placeholder="记录工单、核对事项或交接任务，回车添加…" autocomplete="off" />
-                        <button type="submit" class="btn-primary-sm">添加</button>
-                      </form>
-                      <div id="ops-todo-list" class="ops-todo-list"></div>
-                    </section>
+                        <form id="ops-todo-form" class="ops-todo-form">
+                          <input id="ops-todo-input" type="text" placeholder="记录工单、核对事项或交接任务，回车添加…" autocomplete="off" />
+                          <button type="submit" class="btn-ghost-sm">添加</button>
+                        </form>
+                        <div id="ops-todo-list" class="ops-todo-list"></div>
+                      </section>
 
-                    <!-- 运维速记 -->
-                    <section class="orbit-card orbit-memo-card" aria-label="运维速记">
-                      <div class="orbit-card-head">
-                        <div class="orbit-card-title">
-                          <span class="ops-section-icon accent">
-                            <svg viewBox="0 0 20 20" fill="none"><rect x="4" y="3.5" width="12" height="13" rx="2.2" stroke="currentColor" stroke-width="1.5"/><path d="M7 7.5H13M7 10.5H13M7 13.5H10.5" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>
-                          </span>
-                          <span>运维速记</span>
+                      <!-- 面板 3：运维速记 -->
+                      <section id="orbit-memo-panel" class="orbit-right-pane orbit-memo-card hidden" aria-label="运维速记">
+                        <textarea id="ops-memo-textarea" class="ops-memo-textarea" placeholder="随手记临时 IP、工单号、交接备注，自动加密同步…"></textarea>
+                        <div class="orbit-memo-foot">
+                          <span class="orbit-memo-sync"><i class="sync-dot"></i>已加密同步 · <span id="ops-memo-chars" class="orbit-memo-chars">0 字</span></span>
+                          <button type="button" id="btn-ops-memo-copy" class="link-btn">复制全部</button>
                         </div>
-                        <button type="button" id="btn-ops-memo-copy" class="link-btn">复制全部</button>
-                      </div>
-                      <textarea id="ops-memo-textarea" class="ops-memo-textarea" placeholder="随手记临时 IP、工单号、交接备注，自动加密同步…"></textarea>
-                      <div class="orbit-memo-foot">
-                        <span class="orbit-memo-sync"><i class="sync-dot"></i>已加密同步</span>
-                        <span id="ops-memo-chars" class="orbit-memo-chars">0 字</span>
-                      </div>
-                    </section>
-                  </div>
+                      </section>
+
+                      <!-- 面板 4：运维快捷工具 -->
+                      <section id="orbit-tools-panel" class="orbit-right-pane orbit-tools-drawer-pane hidden" aria-label="运维快捷工具">
+                        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                          <span style="font-size:12.5px;color:var(--text-secondary);">常用运维小工具（点击一键复制或换算）</span>
+                          <button type="button" id="btn-open-toolbox-home" class="btn-ghost-sm">计算器 &amp; 百宝箱 ↗</button>
+                        </div>
+                        <div class="orbit-tool-tiles" style="grid-template-columns:1fr 1fr;">
+                          <button type="button" id="btn-ops-id-convert" class="orbit-tool-tile">
+                            <svg viewBox="0 0 20 20" fill="none"><rect x="2.6" y="4.2" width="14.8" height="11.6" rx="2.2" stroke="currentColor" stroke-width="1.5"/><circle cx="6.8" cy="9.2" r="1.5" stroke="currentColor" stroke-width="1.3"/><path d="M4.6 13.2C5.1 12 6 11.5 6.8 11.5C7.6 11.5 8.5 12 9 13.2M11 8.4H15.2M11 11.6H14.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></svg>
+                            <strong class="orbit-tool-name">身份证 15→18</strong>
+                          </button>
+                          <button type="button" id="btn-ops-copy-uuid" class="orbit-tool-tile">
+                            <svg viewBox="0 0 20 20" fill="none"><rect x="3.5" y="4.5" width="13" height="11" rx="2.4" stroke="currentColor" stroke-width="1.5"/><path d="M6.8 8.5H13.2M6.8 11.5H10.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                            <strong class="orbit-tool-name">生成 UUID</strong>
+                          </button>
+                          <button type="button" id="btn-ops-copy-pw" class="orbit-tool-tile">
+                            <svg viewBox="0 0 20 20" fill="none"><circle cx="7.2" cy="10" r="3" stroke="currentColor" stroke-width="1.5"/><path d="M10.2 10H16.5M14 10V12.4M16 10V11.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+                            <strong class="orbit-tool-name">16 位强密码</strong>
+                          </button>
+                          <button type="button" id="btn-ops-focus-cidr" class="orbit-tool-tile">
+                            <svg viewBox="0 0 20 20" fill="none"><circle cx="10" cy="10" r="6.8" stroke="currentColor" stroke-width="1.5"/><path d="M3.5 10H16.5M10 3.2C11.9 5.3 12.8 7.5 12.8 10C12.8 12.5 11.9 14.7 10 16.8C8.1 14.7 7.2 12.5 7.2 10C7.2 7.5 8.1 5.3 10 3.2Z" stroke="currentColor" stroke-width="1.35"/></svg>
+                            <strong class="orbit-tool-name">IP 归属地查询</strong>
+                          </button>
+                        </div>
+                        <div class="orbit-cidr-bar">
+                          <input id="ops-cidr-input" type="text" placeholder="输入 15 位身份证号，或公网 IP / 域名（留空查本机 IP）" autocomplete="off" />
+                          <button type="button" id="btn-ops-cidr-calc" class="btn-primary-sm">查询 / 转换</button>
+                        </div>
+                        <div id="ops-cidr-result" class="orbit-cidr-inline hidden"></div>
+                      </section>
+                    </div>
+                  </aside>
                 </div>
-
-                <!-- 页脚标注 -->
-                <footer class="orbit-home-footer">
-                  <span>ORBIT 工作空间 · 本机加密存储</span>
-                  <span id="orbit-sample-note" class="orbit-sample-note">预设脚本与分组为示例数据，可随时编辑或替换为真实数据</span>
-                </footer>
               </div>
             </div>
           </div>

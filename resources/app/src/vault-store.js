@@ -304,7 +304,14 @@ function parseOtpMigrationUri(rawUri) {
     ];
   }
 
-  // 2. 支持 Google Authenticator 批量导出格式 otpauth-migration://offline?data=...
+  // 2. 识别微信小程序「动态密码验证器」私有加密格式，给出清晰指引
+  if (/^otpauth-migration:\/\/wxauth-offline/i.test(text)) {
+    throw new Error(
+      '检测到这是微信小程序「动态密码验证器」的私有 PIN 加密离线码，仅限该小程序内部扫码导入。请在小程序里点开单个账号查看「明文密钥」或导出标准 Google Authenticator 二维码后再导入。'
+    );
+  }
+
+  // 3. 支持 Google Authenticator 批量导出格式 otpauth-migration://offline?data=...
   if (/^otpauth-migration:\/\//i.test(text)) {
     const u = new URL(text);
     const dataParam = u.searchParams.get('data');

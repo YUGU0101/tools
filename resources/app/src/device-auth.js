@@ -116,7 +116,12 @@ function normalizeServerUrl(rawUrl) {
 // 不重写其他团队的地址，不依赖远程重定向，不把令牌转交其他服务器。
 function normalizeTeamServerUrl(rawUrl) {
   const base = normalizeServerUrl(rawUrl);
-  if (base === 'http://81.71.126.110:8390' || base === 'http://orbit.ygyzn.cn:8390' || base === 'http://orbit.ygyzn.cn') {
+  if (
+    base === 'http://81.71.126.110:8390' ||
+    base === 'https://81.71.126.110:8390' ||
+    base === 'http://orbit.ygyzn.cn:8390' ||
+    base === 'http://orbit.ygyzn.cn'
+  ) {
     return 'https://81.71.126.110';
   }
   return base;

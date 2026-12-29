@@ -11664,6 +11664,627 @@ input[type="radio"] {
   color: var(--text-muted);
 }
 
+/* ==================== 方案 A：首页极简聚焦工作台（去套娃边框 · 减压留白 · 右侧单卡切换） ==================== */
+.orbit-main {
+  gap: 18px !important;
+  padding: 20px 28px 28px !important;
+}
+
+/* 顶部 4 个大 KPI 卡片瘦身为一行极轻胶囊摘要条（释放 90px+ 视觉呼吸空间） */
+.orbit-overview-strip {
+  display: flex !important;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px !important;
+  margin-top: -6px;
+}
+
+.orbit-ov-card {
+  flex: 0 0 auto !important;
+  padding: 5px 12px !important;
+  min-height: 0 !important;
+  border-radius: 999px !important;
+  border: 1px solid transparent !important;
+  background: var(--glass-card) !important;
+  gap: 6px !important;
+}
+
+.orbit-ov-card:hover {
+  border-color: var(--hairline-strong) !important;
+  background: var(--glass-card-hover) !important;
+  transform: none !important;
+}
+
+.orbit-ov-ico {
+  width: 20px !important;
+  height: 20px !important;
+  border-radius: 6px !important;
+  border: none !important;
+  background: transparent !important;
+}
+
+.orbit-ov-ico svg {
+  width: 14px !important;
+  height: 14px !important;
+}
+
+.orbit-ov-head {
+  gap: 5px !important;
+}
+
+.orbit-ov-head strong {
+  font-size: 13px !important;
+  font-weight: 700 !important;
+}
+
+.orbit-ov-label {
+  font-size: 12px !important;
+  color: var(--text-secondary) !important;
+}
+
+.orbit-ov-sub {
+  display: none !important;
+}
+
+/* 主双栏比例更舒展，大幅柔化大卡片外框线 */
+.orbit-bento {
+  grid-template-columns: minmax(0, 1.72fr) minmax(350px, 1fr) !important;
+  gap: 20px !important;
+}
+
+.orbit-left-stack {
+  gap: 16px !important;
+}
+
+.orbit-card {
+  border-color: rgba(255, 255, 255, 0.06) !important;
+  padding: 18px 20px !important;
+  box-shadow: none !important;
+}
+
+:root[data-theme="pearl"] .orbit-card,
+:root[data-theme="purewhite"] .orbit-card {
+  border-color: rgba(15, 23, 42, 0.08) !important;
+}
+
+/* 文档小卡片彻底去套娃硬边框，靠柔和底色分层，悬停才浮现微金边 */
+.orbit-docs-grid {
+  gap: 10px !important;
+}
+
+.orbit-doc-tile {
+  min-height: 82px !important;
+  padding: 11px 13px !important;
+  border-color: transparent !important;
+  background: rgba(255, 255, 255, 0.032) !important;
+}
+
+:root[data-theme="pearl"] .orbit-doc-tile,
+:root[data-theme="purewhite"] .orbit-doc-tile {
+  background: rgba(15, 23, 42, 0.035) !important;
+}
+
+.orbit-doc-tile:hover {
+  border-color: rgba(212, 175, 95, 0.45) !important;
+  background: var(--glass-card-hover) !important;
+}
+
+/* 运维快捷工具瘦身为紧凑轻巧芯片行 */
+.orbit-tools-card {
+  padding: 14px 18px !important;
+  gap: 10px !important;
+}
+
+.orbit-tool-tiles {
+  gap: 8px !important;
+}
+
+.orbit-tool-tile {
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 8px !important;
+  padding: 9px 12px !important;
+  border-color: transparent !important;
+  background: rgba(255, 255, 255, 0.032) !important;
+}
+
+:root[data-theme="pearl"] .orbit-tool-tile,
+:root[data-theme="purewhite"] .orbit-tool-tile {
+  background: rgba(15, 23, 42, 0.035) !important;
+}
+
+.orbit-tool-tile svg {
+  margin-bottom: 0 !important;
+  flex-shrink: 0;
+}
+
+.orbit-tool-sub {
+  display: none !important;
+}
+
+.orbit-tool-name {
+  font-size: 12.5px !important;
+  font-weight: 600 !important;
+}
+
+/* 右侧单卡 3 标签切换区 */
+.orbit-right-focus-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-height: 520px;
+}
+
+.orbit-right-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: 11px;
+  background: var(--glass-input);
+}
+
+.orbit-right-tab {
+  height: 32px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+}
+
+.orbit-right-tab:hover {
+  color: var(--text-primary);
+}
+
+.orbit-right-tab.active {
+  background: var(--glass-card-hover);
+  color: var(--accent-hover);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
+}
+
+.orbit-rt-badge {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: var(--text-muted);
+}
+
+.orbit-right-tab.active .orbit-rt-badge {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+.orbit-right-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+}
+
+.orbit-right-pane-acts {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.orbit-right-pane .ops-snippet-list {
+  max-height: 440px !important;
+}
+
+.orbit-right-pane .ops-todo-list {
+  max-height: 390px !important;
+}
+
+.orbit-right-pane .ops-memo-textarea {
+  min-height: 390px !important;
+  flex: 1;
+}
+
+/* 收敛脚本卡片里的复制按钮视觉噪音 */
+.ops-snippet-card {
+  border-color: transparent !important;
+  background: rgba(255, 255, 255, 0.03) !important;
+}
+
+:root[data-theme="pearl"] .ops-snippet-card,
+:root[data-theme="purewhite"] .ops-snippet-card {
+  background: rgba(15, 23, 42, 0.035) !important;
+}
+
+/* ==================== 极致清爽居中留白工作台 + 右侧一键滑出抽屉 ==================== */
+.orbit-main {
+  max-width: none !important;
+  width: 100% !important;
+  margin: 0 !important;
+  gap: clamp(18px, 2.2vh, 28px) !important;
+  padding: clamp(24px, 3.2vh, 46px) clamp(28px, 4vw, 68px) 44px !important;
+}
+
+.orbit-main > * {
+  max-width: 100% !important;
+}
+
+.orbit-calm-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.orbit-quick-triggers {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.orbit-qt-btn {
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  background: var(--glass-card);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.15s ease;
+}
+
+.orbit-qt-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+  background: var(--accent-soft);
+  transform: translateY(-1px);
+}
+
+/* 首页改为单列舒展画布，彻底告别满屏挤压 */
+.orbit-bento.orbit-calm-stage {
+  grid-template-columns: minmax(0, 1fr) !important;
+  gap: 16px !important;
+}
+
+/* 导航与文档看板去外框通透化，3 列大呼吸感舒展排版 */
+.orbit-calm-docs {
+  background: transparent !important;
+  border-color: transparent !important;
+  padding: 6px 2px !important;
+}
+
+.orbit-calm-docs .orbit-docs-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+  gap: 16px 20px !important;
+}
+
+@media (max-width: 960px) {
+  .orbit-calm-docs .orbit-docs-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+}
+
+@media (max-width: 640px) {
+  .orbit-calm-docs .orbit-docs-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+.orbit-calm-docs .orbit-doc-tile {
+  min-height: 76px !important;
+  padding: 15px 18px !important;
+  border-radius: 16px !important;
+  gap: 14px !important;
+  background: rgba(255, 255, 255, 0.022) !important;
+  border: 1px solid rgba(255, 255, 255, 0.04) !important;
+}
+
+:root[data-theme="pearl"] .orbit-calm-docs .orbit-doc-tile,
+:root[data-theme="purewhite"] .orbit-calm-docs .orbit-doc-tile {
+  background: rgba(15, 23, 42, 0.025) !important;
+  border-color: rgba(15, 23, 42, 0.06) !important;
+}
+
+.orbit-calm-docs .orbit-doc-tile:hover {
+  background: rgba(255, 255, 255, 0.052) !important;
+  border-color: rgba(212, 175, 95, 0.45) !important;
+  transform: translateY(-2px);
+}
+
+.orbit-calm-docs .orbit-doc-ico {
+  border: none !important;
+  width: 38px !important;
+  height: 38px !important;
+  border-radius: 11px !important;
+}
+
+.orbit-calm-docs .orbit-doc-title {
+  font-size: 14px !important;
+  font-weight: 600 !important;
+}
+
+.orbit-calm-docs .orbit-doc-sub {
+  opacity: 0.62 !important;
+  font-size: 11.5px !important;
+  margin-top: 2px;
+}
+
+/* 修复脚本搜索框白底问题 */
+.ops-search-mini {
+  background: var(--glass-input) !important;
+  border: 1px solid var(--hairline) !important;
+  border-radius: 9px !important;
+  padding: 0 10px !important;
+  height: 32px !important;
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+
+.ops-search-mini input {
+  background: transparent !important;
+  border: none !important;
+  color: var(--text-primary) !important;
+  outline: none !important;
+  width: 100% !important;
+  font-size: 12px !important;
+}
+
+/* 右侧按需滑出毛玻璃抽屉 */
+.orbit-qd-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.28);
+  z-index: 240;
+}
+
+.orbit-quick-drawer {
+  position: fixed;
+  top: 78px;
+  right: 16px;
+  bottom: 16px;
+  width: min(460px, calc(100vw - 32px));
+  border-radius: 18px;
+  border: 1px solid var(--hairline-strong);
+  z-index: 250;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  animation: popIn 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orbit-qd-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.orbit-qd-header .orbit-right-tabs {
+  flex: 1;
+  grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+}
+
+.orbit-qd-body {
+  flex: 1;
+  min-height: 0;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+
+.orbit-qd-body .ops-snippet-list {
+  max-height: none !important;
+  flex: 1;
+}
+
+.orbit-qd-body .ops-todo-list {
+  max-height: none !important;
+  flex: 1;
+}
+
+.orbit-qd-body .ops-memo-textarea {
+  min-height: 360px !important;
+  flex: 1;
+}
+
+/* ==================== 「今日轻享」轻松治愈画布样式 ==================== */
+.orbit-chill-home {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 10px 2px 4px;
+}
+
+.orbit-chill-quote-card {
+  padding: 30px 32px;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(212, 175, 95, 0.08), rgba(255, 255, 255, 0.02));
+  border: 1px solid rgba(212, 175, 95, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+:root[data-theme="pearl"] .orbit-chill-quote-card,
+:root[data-theme="purewhite"] .orbit-chill-quote-card {
+  background: linear-gradient(135deg, rgba(212, 175, 95, 0.1), rgba(15, 23, 42, 0.02));
+  border-color: rgba(184, 134, 46, 0.22);
+}
+
+.orbit-chill-quote-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.orbit-chill-tag {
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+.orbit-chill-shuffle {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 8px;
+  transition: all 0.15s ease;
+}
+
+.orbit-chill-shuffle:hover {
+  color: var(--accent-hover);
+  background: var(--surface-hover);
+}
+
+.orbit-chill-quote-text {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.65;
+  color: var(--text-primary);
+  letter-spacing: 0.4px;
+}
+
+.orbit-chill-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 760px) {
+  .orbit-chill-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.orbit-chill-card {
+  padding: 22px 24px;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.026);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+:root[data-theme="pearl"] .orbit-chill-card,
+:root[data-theme="purewhite"] .orbit-chill-card {
+  background: rgba(15, 23, 42, 0.025);
+  border-color: rgba(15, 23, 42, 0.07);
+}
+
+.orbit-chill-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.orbit-chill-card-title {
+  font-size: 13.5px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.orbit-chill-fest-pill,
+.orbit-chill-lunar {
+  font-size: 11.5px;
+  color: var(--accent-hover);
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  white-space: nowrap;
+}
+
+.orbit-chill-prog-track {
+  width: 100%;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--glass-input);
+  overflow: hidden;
+}
+
+.orbit-chill-prog-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--accent-grad);
+  transition: width 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.orbit-chill-card-sub {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.orbit-chill-almanac {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.orbit-alm-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+
+.orbit-alm-badge {
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.orbit-alm-badge.good {
+  background: rgba(52, 211, 153, 0.16);
+  color: #34d399;
+}
+
+.orbit-alm-badge.avoid {
+  background: rgba(248, 113, 113, 0.16);
+  color: #f87171;
+}
+
+.orbit-chill-foot-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 2px 4px 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
 /* ==================== 全局通用隐藏类（确保所有带 .hidden 的浮层/元素可靠隐藏） ==================== */
 .hidden {
   display: none !important;
