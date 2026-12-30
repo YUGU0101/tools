@@ -751,6 +751,23 @@ app.whenReady().then(() => {
         return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
       };
 
+function matchesCustomShortcut(input, comboStr) {
+  const raw = String(comboStr || '').trim();
+  if (!raw) return false;
+  const parts = raw.split('+').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  if (parts.length === 0) return false;
+  const needCtrl = parts.includes('ctrl') || parts.includes('control') || parts.includes('cmd') || parts.includes('command');
+  const needShift = parts.includes('shift');
+  const needAlt = parts.includes('alt') || parts.includes('option');
+  const keyPart = parts.find((p) => !['ctrl', 'control', 'cmd', 'command', 'shift', 'alt', 'option'].includes(p)) || '';
+  if (!keyPart) return false;
+  const ctrl = Boolean(input.control || input.meta);
+  const shift = Boolean(input.shift);
+  const alt = Boolean(input.alt);
+  const key = String(input.key || '').toLowerCase();
+  return ctrl === needCtrl && shift === needShift && alt === needAlt && key === keyPart;
+}
+
       // 解决焦点在网页内部时浏览器快捷键被吃掉的问题
       contents.on('before-input-event', (event, input) => {
         const hostWin = getHostWin();
@@ -760,8 +777,10 @@ app.whenReady().then(() => {
         const alt = input.alt;
         const key = (input.key || '').toLowerCase();
 
+        const ssShortcut = vaultStore && vaultStore.getSettings ? vaultStore.getSettings().screenshotShortcut : 'Ctrl+Shift+S';
         let action = null;
-        if (alt && !ctrl && !shift && key === 'arrowleft') action = 'go-back';
+        if (ssShortcut && matchesCustomShortcut(input, ssShortcut)) action = 'screenshot';
+        else if (alt && !ctrl && !shift && key === 'arrowleft') action = 'go-back';
         else if (alt && !ctrl && !shift && key === 'arrowright') action = 'go-forward';
         else if (ctrl && shift && !alt && key === 'tab') action = 'prev-tab';
         else if (ctrl && !shift && !alt && key === 'tab') action = 'next-tab';
@@ -774,7 +793,6 @@ app.whenReady().then(() => {
         else if (ctrl && shift && !alt && key === 't') action = 'reopen-tab';
         else if (ctrl && shift && !alt && key === 'n') action = 'new-incognito';
         else if (ctrl && shift && !alt && key === 'p') action = 'toggle-vault';
-        else if (ctrl && shift && !alt && key === 's') action = 'screenshot';
         else if (ctrl && !shift && !alt && key === 'p') action = 'print';
         else if (ctrl && !shift && !alt && key === 't') action = 'new-tab';
         else if (ctrl && !shift && !alt && key === 'w') action = 'close-tab';

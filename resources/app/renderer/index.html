@@ -353,6 +353,9 @@
             <svg viewBox="0 0 20 20" fill="none"><rect x="3" y="5.5" width="14" height="10.5" rx="2.5" stroke="currentColor" stroke-width="1.5"/><path d="M7.2 5.5L8.4 3.8H11.6L12.8 5.5" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="10" cy="10.7" r="2.6" stroke="currentColor" stroke-width="1.45"/></svg>
           </button>
           <div id="screenshot-popover" class="popover screenshot-menu glass-panel hidden">
+            <button id="btn-ss-region" class="ss-menu-item">
+              <span class="ss-menu-title">✂️ 区域框选截图（支持标注/马赛克）</span>
+            </button>
             <button id="btn-ss-visible" class="ss-menu-item">
               <span class="ss-menu-title">📷 可视区域截图</span>
             </button>
@@ -980,6 +983,7 @@
             <img id="screenshot-thumb" alt="截图预览" />
           </div>
           <div class="screenshot-preview-actions">
+            <button id="btn-ss-edit" class="btn-ghost-sm" title="对当前截图进行矩形/箭头/马赛克/文字标注">✎ 标注</button>
             <button id="btn-ss-copy" class="btn-ghost-sm">复制图片</button>
             <button id="btn-ss-save" class="btn-primary-sm">保存 PNG</button>
           </div>
@@ -1503,6 +1507,22 @@
                   <input id="setting-adblock-enabled" type="checkbox" checked />
                   <span>开启内置广告拦截与 URL 追踪参数净化（拦截常见广告域名并清理 utm / spm 等追踪参数）</span>
                 </label>
+              </div>
+              <div class="form-group">
+                <label for="setting-screenshot-shortcut">截图快捷键（点击输入框后直接按下组合键录制）</label>
+                <div class="shortcut-recorder-row">
+                  <input id="setting-screenshot-shortcut" class="shortcut-recorder-input" type="text" readonly placeholder="未设置（点击录制）" />
+                  <button type="button" id="btn-ss-shortcut-reset" class="btn-ghost-sm">恢复默认</button>
+                  <button type="button" id="btn-ss-shortcut-clear" class="btn-ghost-sm">清空</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label for="setting-screenshot-action">按下截图快捷键时的默认动作</label>
+                <select id="setting-screenshot-action">
+                  <option value="region">区域框选截图（带标注与马赛克 · 推荐）</option>
+                  <option value="visible">可视区域截图</option>
+                  <option value="fullpage">整页长截图</option>
+                </select>
               </div>
               <div class="form-group">
                 <label for="setting-hibernate-min">后台闲置标签页自动休眠（释放内存，点击标签瞬间恢复）</label>
@@ -2911,6 +2931,7 @@
   <script src="ops-toolbox.js"></script>
   <script src="ops-modules.js"></script>
   <script src="red-panda.js"></script>
+  <script src="screenshot-studio.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

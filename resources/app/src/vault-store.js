@@ -629,6 +629,8 @@ class VaultStore {
         hibernateIdleMin: 15,
         adBlockEnabled: true,
         mouseGesturesEnabled: true,
+        screenshotShortcut: 'Ctrl+Shift+S',
+        screenshotDefaultAction: 'region',
         offWorkEnabled: true,
         offWorkTime: '18:00',
         offWorkWeekends: true,

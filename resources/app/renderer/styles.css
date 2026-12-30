@@ -13540,6 +13540,201 @@ input[type="radio"] {
   vertical-align: middle;
 }
 
+/* ==================== 专业区域框选与标注截图工作台 ==================== */
+.ss-studio-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 4200;
+  background: rgba(8, 10, 16, 0.84);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 20px;
+  -webkit-app-region: no-drag;
+}
+
+.ss-studio-stage {
+  position: relative;
+  border-radius: 10px;
+  overflow: visible;
+  box-shadow: 0 24px 72px rgba(0, 0, 0, 0.65);
+  cursor: crosshair;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.ss-canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  border-radius: 8px;
+}
+
+.ss-draw-canvas {
+  pointer-events: none;
+  z-index: 2;
+}
+
+.ss-dim-mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.48);
+  pointer-events: none;
+  z-index: 3;
+  border-radius: 8px;
+}
+
+.ss-sel-box {
+  position: absolute;
+  border: 2px solid #d4af5f;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.ss-size-badge {
+  position: absolute;
+  top: -26px;
+  left: 0;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(15, 18, 26, 0.92);
+  color: #f8fafc;
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.ss-hint-bar {
+  position: fixed;
+  top: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 7px 16px;
+  border-radius: 999px;
+  background: rgba(16, 19, 28, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #f1f5f9;
+  font-size: 12.5px;
+  font-weight: 500;
+  z-index: 4210;
+  pointer-events: none;
+}
+
+.ss-text-input {
+  position: absolute;
+  z-index: 8;
+  min-width: 140px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1.5px dashed #d4af5f;
+  background: rgba(12, 14, 20, 0.82);
+  color: #ef4444;
+  font-size: 15px;
+  font-weight: 700;
+  outline: none;
+}
+
+.ss-toolbar {
+  position: absolute;
+  z-index: 9;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 9px;
+  border-radius: 12px;
+  background: rgba(16, 19, 28, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  white-space: nowrap;
+  cursor: default;
+}
+
+.ss-tb-btn {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.ss-tb-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.ss-tb-btn.active {
+  background: rgba(212, 175, 95, 0.22);
+  border-color: rgba(212, 175, 95, 0.55);
+  color: #f6d58e;
+}
+
+.ss-tb-btn.is-primary {
+  background: #d4af5f;
+  color: #14161d;
+}
+
+.ss-tb-btn.is-primary:hover {
+  background: #e2c176;
+}
+
+.ss-tb-btn.is-close:hover {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+}
+
+.ss-tb-sep {
+  width: 1px;
+  height: 16px;
+  background: rgba(255, 255, 255, 0.16);
+  margin: 0 2px;
+}
+
+.ss-color-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 2px;
+}
+
+.ss-color-dot {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease;
+}
+
+.ss-color-dot.active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 1.5px #d4af5f;
+  transform: scale(1.15);
+}
+
+.shortcut-recorder-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.shortcut-recorder-input {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+  cursor: pointer;
+}
+
 /* ==================== 全局通用隐藏类（确保所有带 .hidden 的浮层/元素可靠隐藏） ==================== */
 .hidden {
   display: none !important;
