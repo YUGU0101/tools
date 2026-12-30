@@ -1853,9 +1853,32 @@ function toggleContainerFanPanel(forceOpen = null) {
     closeAllPopovers();
     renderContainerFanPanel(true);
     panel.classList.remove('hidden');
+    positionContainerFanPanel();
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => positionContainerFanPanel());
+    }
   } else {
     panel.classList.add('hidden');
   }
+}
+
+function positionContainerFanPanel() {
+  const panel = $('container-fan-panel');
+  if (!panel || panel.classList.contains('hidden')) return;
+  const anchor = document.querySelector?.('.tab-container-stack');
+  if (!anchor || typeof anchor.getBoundingClientRect !== 'function') return;
+  const aRect = anchor.getBoundingClientRect();
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const pRect = typeof panel.getBoundingClientRect === 'function' ? panel.getBoundingClientRect() : { width: 460 };
+  const panelW = pRect.width || 460;
+  const anchorCenterX = aRect.left + aRect.width / 2;
+  const pad = 12;
+  const left = Math.round(Math.max(pad, Math.min(vw - panelW - pad, anchorCenterX - panelW / 2)));
+  const top = Math.round(aRect.bottom + 5);
+  const arrowX = Math.round(Math.max(24, Math.min(panelW - 24, anchorCenterX - left)));
+  panel.style.left = `${left}px`;
+  panel.style.top = `${top}px`;
+  panel.style.setProperty?.('--cfan-arrow-x', `${arrowX}px`);
 }
 
 function renderContainerFanPanel(force = false) {
