@@ -60,31 +60,15 @@
       font-variant-numeric: tabular-nums;
       white-space: nowrap;
     }
-    #hint-bar {
-      position: fixed;
-      top: 16px;
-      left: 50%;
-      transform: translateX(-50%);
-      padding: 7px 16px;
-      border-radius: 999px;
-      background: rgba(16, 19, 28, 0.92);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      color: #f1f5f9;
-      font-size: 12.5px;
-      font-weight: 500;
-      z-index: 10;
-      pointer-events: none;
-    }
     #text-input {
       position: absolute;
       z-index: 9;
-      min-width: 140px;
-      padding: 4px 8px;
-      border-radius: 6px;
+      min-width: 120px;
+      padding: 2px 6px;
+      border-radius: 5px;
       border: 1.5px dashed #d4af5f;
-      background: rgba(12, 14, 20, 0.84);
+      background: rgba(12, 14, 20, 0.78);
       color: #ef4444;
-      font-size: 15px;
       font-weight: 700;
       outline: none;
     }
@@ -93,40 +77,68 @@
       z-index: 12;
       display: flex;
       align-items: center;
-      gap: 5px;
-      padding: 6px 9px;
-      border-radius: 12px;
-      background: rgba(16, 19, 28, 0.95);
-      border: 1px solid rgba(255, 255, 255, 0.16);
-      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      gap: 4px;
+      padding: 5px 8px;
+      border-radius: 11px;
+      background: rgba(18, 21, 30, 0.95);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.52);
       white-space: nowrap;
       cursor: default;
     }
-    .ss-tb-btn {
-      height: 28px;
-      padding: 0 9px;
-      border-radius: 8px;
+    .ss-ico-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
       border: 1px solid transparent;
       background: transparent;
       color: #e2e8f0;
-      font-size: 12px;
-      font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
       cursor: pointer;
+      padding: 0;
+      transition: all 0.14s ease;
     }
-    .ss-tb-btn:hover { background: rgba(255, 255, 255, 0.12); }
-    .ss-tb-btn.active {
+    .ss-ico-btn svg { width: 16px; height: 16px; display: block; }
+    .ss-ico-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+    .ss-ico-btn.active {
       background: rgba(212, 175, 95, 0.24);
-      border-color: rgba(212, 175, 95, 0.6);
+      border-color: rgba(212, 175, 95, 0.62);
       color: #f6d58e;
     }
-    .ss-tb-btn.is-primary { background: #d4af5f; color: #14161d; }
-    .ss-tb-btn.is-primary:hover { background: #e2c176; }
-    .ss-tb-btn.is-close:hover { background: rgba(239, 68, 68, 0.22); color: #f87171; }
-    .ss-tb-sep { width: 1px; height: 16px; background: rgba(255, 255, 255, 0.16); margin: 0 2px; }
-    .ss-color-row { display: flex; align-items: center; gap: 5px; padding: 0 2px; }
+    .ss-ico-btn.is-primary { background: #10b981; color: #fff; }
+    .ss-ico-btn.is-primary:hover { background: #059669; }
+    .ss-ico-btn.is-close:hover { background: rgba(239, 68, 68, 0.22); color: #f87171; }
+    .ss-tb-sep { width: 1px; height: 16px; background: rgba(255, 255, 255, 0.16); margin: 0 3px; }
+    .ss-size-row, .ss-color-row { display: flex; align-items: center; gap: 4px; padding: 0 2px; }
+    .ss-size-btn {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+    }
+    .ss-size-btn span {
+      display: block;
+      border-radius: 50%;
+      background: #cbd5e1;
+      transition: background 0.14s ease;
+    }
+    .ss-size-btn:hover { background: rgba(255, 255, 255, 0.1); }
+    .ss-size-btn.active {
+      background: rgba(212, 175, 95, 0.22);
+      border-color: rgba(212, 175, 95, 0.6);
+    }
+    .ss-size-btn.active span { background: #f6d58e; }
     .ss-color-dot {
-      width: 16px;
-      height: 16px;
+      width: 15px;
+      height: 15px;
       border-radius: 50%;
       border: 2px solid transparent;
       cursor: pointer;
@@ -147,28 +159,53 @@
     <div id="sel-box" class="hidden">
       <div id="size-badge">0 × 0</div>
     </div>
-    <div id="hint-bar">拖动鼠标框选全屏任意区域（支持浏览器外） · 双击或按 Enter 复制 · 右键/Esc 取消</div>
-    <input id="text-input" class="hidden" type="text" placeholder="输入标注文字，回车确认" />
+    <input id="text-input" class="hidden" type="text" placeholder="输入文字..." />
     <div id="toolbar" class="hidden">
-      <button type="button" class="ss-tb-btn active" data-tool="rect">▭ 矩形</button>
-      <button type="button" class="ss-tb-btn" data-tool="arrow">↗ 箭头</button>
-      <button type="button" class="ss-tb-btn" data-tool="pen">✎ 画笔</button>
-      <button type="button" class="ss-tb-btn" data-tool="mosaic">▦ 马赛克</button>
-      <button type="button" class="ss-tb-btn" data-tool="text">T 文字</button>
+      <button type="button" class="ss-ico-btn active" data-tool="rect" title="矩形">
+        <svg viewBox="0 0 20 20" fill="none"><rect x="3.5" y="4.5" width="13" height="11" rx="1.8" stroke="currentColor" stroke-width="1.8"/></svg>
+      </button>
+      <button type="button" class="ss-ico-btn" data-tool="arrow" title="箭头">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 15.5L15 5M15 5H8.5M15 5V11.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="ss-ico-btn" data-tool="pen" title="画笔">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M4 15.8L7.4 15L15.4 7C16 6.4 16 5.4 15.4 4.8L15.2 4.6C14.6 4 13.6 4 13 4.6L5 12.6L4 15.8Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="ss-ico-btn" data-tool="mosaic" title="马赛克">
+        <svg viewBox="0 0 20 20" fill="none"><rect x="3.5" y="3.5" width="4" height="4" fill="currentColor"/><rect x="11.5" y="3.5" width="4" height="4" fill="currentColor"/><rect x="7.5" y="7.5" width="4" height="4" fill="currentColor"/><rect x="3.5" y="11.5" width="4" height="4" fill="currentColor"/><rect x="11.5" y="11.5" width="4" height="4" fill="currentColor"/></svg>
+      </button>
+      <button type="button" class="ss-ico-btn" data-tool="text" title="文字">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 5H15.5M10 5V15.5M7.5 15.5H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
       <span class="ss-tb-sep"></span>
-      <div class="ss-color-row">
-        <button type="button" class="ss-color-dot active" data-color="#ef4444" style="background:#ef4444;"></button>
-        <button type="button" class="ss-color-dot" data-color="#f59e0b" style="background:#f59e0b;"></button>
-        <button type="button" class="ss-color-dot" data-color="#10b981" style="background:#10b981;"></button>
-        <button type="button" class="ss-color-dot" data-color="#3b82f6" style="background:#3b82f6;"></button>
-        <button type="button" class="ss-color-dot" data-color="#ffffff" style="background:#ffffff;"></button>
+      <div class="ss-size-row" title="线条与文字大小">
+        <button type="button" class="ss-size-btn" data-size="sm" title="小"><span style="width:5px;height:5px;"></span></button>
+        <button type="button" class="ss-size-btn active" data-size="md" title="中"><span style="width:8px;height:8px;"></span></button>
+        <button type="button" class="ss-size-btn" data-size="lg" title="大"><span style="width:12px;height:12px;"></span></button>
       </div>
       <span class="ss-tb-sep"></span>
-      <button type="button" class="ss-tb-btn" data-act="undo">↩ 撤销</button>
-      <button type="button" class="ss-tb-btn" data-act="reselect">✂ 重选</button>
-      <button type="button" class="ss-tb-btn" data-act="save">💾 保存</button>
-      <button type="button" class="ss-tb-btn is-primary" data-act="copy">✓ 复制完成</button>
-      <button type="button" class="ss-tb-btn is-close" data-act="close">✕</button>
+      <div class="ss-color-row">
+        <button type="button" class="ss-color-dot active" data-color="#ef4444" style="background:#ef4444;" title="红"></button>
+        <button type="button" class="ss-color-dot" data-color="#f59e0b" style="background:#f59e0b;" title="黄"></button>
+        <button type="button" class="ss-color-dot" data-color="#10b981" style="background:#10b981;" title="绿"></button>
+        <button type="button" class="ss-color-dot" data-color="#3b82f6" style="background:#3b82f6;" title="蓝"></button>
+        <button type="button" class="ss-color-dot" data-color="#ffffff" style="background:#ffffff;" title="白"></button>
+      </div>
+      <span class="ss-tb-sep"></span>
+      <button type="button" class="ss-ico-btn" data-act="undo" title="撤销 (Ctrl+Z)">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M7.5 6.5L4 10L7.5 13.5M4.5 10H12C14.5 10 16 11.4 16 13.5C16 14.5 15.6 15.3 14.8 15.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="ss-ico-btn" data-act="reselect" title="重选区域">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M6 3.5V14H16.5M3.5 6H14V16.5" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="ss-ico-btn" data-act="save" title="保存 PNG">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M10 3.8V12.2M10 12.2L6.8 9M10 12.2L13.2 9M4.2 15.5H15.8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button type="button" class="ss-ico-btn is-close" data-act="close" title="取消 (Esc)">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+      </button>
+      <button type="button" class="ss-ico-btn is-primary" data-act="copy" title="复制完成 (Enter)">
+        <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.4L8.2 14L15.6 6.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
     </div>
   </div>
 
@@ -181,24 +218,34 @@
       const dimMask = document.getElementById('dim-mask');
       const selBox = document.getElementById('sel-box');
       const sizeBadge = document.getElementById('size-badge');
-      const hintBar = document.getElementById('hint-bar');
       const toolbar = document.getElementById('toolbar');
       const textInput = document.getElementById('text-input');
 
+      const SIZE_PRESETS = {
+        sm: { lineWidth: 2, fontSize: 15, mosaicBlock: 8 },
+        md: { lineWidth: 4, fontSize: 22, mosaicBlock: 13 },
+        lg: { lineWidth: 7, fontSize: 32, mosaicBlock: 20 }
+      };
+
       let baseImg = null;
-      let fullSrcCanvas = null;
       let dispW = window.innerWidth;
       let dispH = window.innerHeight;
+      let scaleX = 1;
+      let scaleY = 1;
       let tool = 'rect';
+      let sizeKey = 'md';
       let color = '#ef4444';
-      const lineWidth = 3;
       let actions = [];
       let activeDraft = null;
       let sel = null;
       let dragState = null;
 
+      function getSizeCfg(key) {
+        return SIZE_PRESETS[key] || SIZE_PRESETS.md;
+      }
+
       function drawArrow(ctx, x1, y1, x2, y2, w, col) {
-        const headLen = Math.max(12, w * 4.2);
+        const headLen = Math.max(13, w * 4.2);
         const angle = Math.atan2(y2 - y1, x2 - x1);
         ctx.save();
         ctx.strokeStyle = col;
@@ -218,14 +265,14 @@
         ctx.restore();
       }
 
-      function applyMosaicStroke(ctx, srcCanvas, points, brushSize) {
-        const block = Math.max(8, Math.round(brushSize * 2.2));
+      function applyMosaicStroke(ctx, srcCanvas, points, blockSize) {
+        const block = Math.max(6, Math.round(blockSize));
         const sw = srcCanvas.width;
         const sh = srcCanvas.height;
         const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
         const painted = new Set();
         for (const pt of points) {
-          const r = Math.max(block, brushSize * 3.2);
+          const r = block * 1.4;
           const minBx = Math.max(0, Math.floor((pt.x - r) / block));
           const maxBx = Math.min(Math.floor((sw - 1) / block), Math.floor((pt.x + r) / block));
           const minBy = Math.max(0, Math.floor((pt.y - r) / block));
@@ -248,7 +295,9 @@
       }
 
       function renderAction(ctx, act, srcCanvas, sx, sy) {
-        const lw = (act.lineWidth || 3) * ((sx + sy) / 2);
+        const cfg = getSizeCfg(act.sizeKey);
+        const avgS = (sx + sy) / 2;
+        const lw = cfg.lineWidth * avgS;
         ctx.save();
         if (act.type === 'rect') {
           ctx.strokeStyle = act.color;
@@ -267,9 +316,9 @@
           for (let i = 1; i < act.points.length; i++) ctx.lineTo(act.points[i].x * sx, act.points[i].y * sy);
           ctx.stroke();
         } else if (act.type === 'mosaic') {
-          applyMosaicStroke(ctx, srcCanvas, act.points.map((p) => ({ x: p.x * sx, y: p.y * sy })), lw);
+          applyMosaicStroke(ctx, srcCanvas, act.points.map((p) => ({ x: p.x * sx, y: p.y * sy })), cfg.mosaicBlock * avgS);
         } else if (act.type === 'text' && act.text) {
-          const fs = Math.round(16 * ((sx + sy) / 2));
+          const fs = Math.round(cfg.fontSize * avgS);
           ctx.font = `700 ${fs}px "Microsoft YaHei UI", system-ui, sans-serif`;
           ctx.textBaseline = 'top';
           ctx.fillStyle = 'rgba(0,0,0,0.45)';
@@ -282,9 +331,9 @@
 
       const drawCtx = drawCanvas.getContext('2d');
       function redraw() {
-        drawCtx.clearRect(0, 0, dispW, dispH);
-        for (const a of actions) renderAction(drawCtx, a, baseCanvas, 1, 1);
-        if (activeDraft) renderAction(drawCtx, activeDraft, baseCanvas, 1, 1);
+        drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+        for (const a of actions) renderAction(drawCtx, a, baseCanvas, scaleX, scaleY);
+        if (activeDraft) renderAction(drawCtx, activeDraft, baseCanvas, scaleX, scaleY);
       }
 
       function updateSelUI() {
@@ -299,8 +348,8 @@
         selBox.style.top = `${sel.y}px`;
         selBox.style.width = `${sel.w}px`;
         selBox.style.height = `${sel.h}px`;
-        const realW = baseImg ? Math.max(1, Math.round((sel.w / dispW) * baseImg.width)) : Math.round(sel.w);
-        const realH = baseImg ? Math.max(1, Math.round((sel.h / dispH) * baseImg.height)) : Math.round(sel.h);
+        const realW = Math.max(1, Math.round(sel.w * scaleX));
+        const realH = Math.max(1, Math.round(sel.h * scaleY));
         sizeBadge.textContent = `${realW} × ${realH}`;
         sizeBadge.style.top = sel.y < 30 ? '4px' : '-26px';
 
@@ -308,7 +357,7 @@
         dimMask.style.clipPath = `polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1}px ${y1}px, ${x1}px ${y2}px, ${x2}px ${y2}px, ${x2}px ${y1}px, ${x1}px ${y1}px)`;
 
         toolbar.classList.remove('hidden');
-        const tbW = toolbar.offsetWidth || 620;
+        const tbW = toolbar.offsetWidth || 430;
         const tbLeft = Math.max(8, Math.min(dispW - tbW - 8, sel.x + sel.w - tbW));
         const belowY = sel.y + sel.h + 10;
         const tbTop = belowY + 46 <= dispH ? belowY : Math.max(8, sel.y - 46);
@@ -318,23 +367,24 @@
 
       function exportResult() {
         const box = sel && sel.w >= 4 && sel.h >= 4 ? sel : { x: 0, y: 0, w: dispW, h: dispH };
-        const sx = baseImg.width / dispW;
-        const sy = baseImg.height / dispH;
         const out = document.createElement('canvas');
-        out.width = baseImg.width;
-        out.height = baseImg.height;
+        out.width = baseCanvas.width;
+        out.height = baseCanvas.height;
         const octx = out.getContext('2d');
-        octx.drawImage(baseImg, 0, 0);
-        for (const a of actions) renderAction(octx, a, fullSrcCanvas, sx, sy);
+        octx.imageSmoothingEnabled = false;
+        octx.drawImage(baseCanvas, 0, 0);
+        octx.drawImage(drawCanvas, 0, 0);
 
-        const cx = Math.max(0, Math.round(box.x * sx));
-        const cy = Math.max(0, Math.round(box.y * sy));
-        const cw = Math.max(1, Math.min(baseImg.width - cx, Math.round(box.w * sx)));
-        const ch = Math.max(1, Math.min(baseImg.height - cy, Math.round(box.h * sy)));
+        const cx = Math.max(0, Math.round(box.x * scaleX));
+        const cy = Math.max(0, Math.round(box.y * scaleY));
+        const cw = Math.max(1, Math.min(baseCanvas.width - cx, Math.round(box.w * scaleX)));
+        const ch = Math.max(1, Math.min(baseCanvas.height - cy, Math.round(box.h * scaleY)));
         const crop = document.createElement('canvas');
         crop.width = cw;
         crop.height = ch;
-        crop.getContext('2d').drawImage(out, cx, cy, cw, ch, 0, 0, cw, ch);
+        const cctx = crop.getContext('2d');
+        cctx.imageSmoothingEnabled = false;
+        cctx.drawImage(out, cx, cy, cw, ch, 0, 0, cw, ch);
         return { dataUrl: crop.toDataURL('image/png'), width: cw, height: ch };
       }
 
@@ -346,7 +396,7 @@
         textInput.value = '';
         textInput.classList.add('hidden');
         if (txt) {
-          actions.push({ type: 'text', x: tx, y: ty, text: txt, color, lineWidth });
+          actions.push({ type: 'text', x: tx, y: ty, text: txt, color, sizeKey });
           redraw();
         }
       }
@@ -357,10 +407,7 @@
       });
       textInput.addEventListener('blur', commitText);
 
-      stage.addEventListener('contextmenu', (e) => {
-        e.preventDefault();
-        api.close();
-      });
+      stage.addEventListener('contextmenu', (e) => { e.preventDefault(); api.close(); });
 
       stage.addEventListener('mousedown', (e) => {
         if (e.button !== 0 || e.target.closest('#toolbar') || e.target === textInput) return;
@@ -369,7 +416,6 @@
         if (!sel) {
           dragState = { kind: 'select', x0: pt.x, y0: pt.y };
           sel = { x: pt.x, y: pt.y, w: 0, h: 0 };
-          hintBar.classList.add('hidden');
           return;
         }
         if (pt.x >= sel.x && pt.x <= sel.x + sel.w && pt.y >= sel.y && pt.y <= sel.y + sel.h) {
@@ -377,15 +423,16 @@
             textInput.style.left = `${Math.round(pt.x)}px`;
             textInput.style.top = `${Math.round(pt.y)}px`;
             textInput.style.color = color;
+            textInput.style.fontSize = `${getSizeCfg(sizeKey).fontSize}px`;
             textInput.dataset.x = String(pt.x);
             textInput.dataset.y = String(pt.y);
             textInput.classList.remove('hidden');
             setTimeout(() => textInput.focus(), 10);
             return;
           }
-          if (tool === 'rect') activeDraft = { type: 'rect', x: pt.x, y: pt.y, w: 0, h: 0, color, lineWidth };
-          else if (tool === 'arrow') activeDraft = { type: 'arrow', x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y, color, lineWidth };
-          else if (tool === 'pen' || tool === 'mosaic') activeDraft = { type: tool, points: [pt], color, lineWidth };
+          if (tool === 'rect') activeDraft = { type: 'rect', x: pt.x, y: pt.y, w: 0, h: 0, color, sizeKey };
+          else if (tool === 'arrow') activeDraft = { type: 'arrow', x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y, color, sizeKey };
+          else if (tool === 'pen' || tool === 'mosaic') activeDraft = { type: tool, points: [pt], color, sizeKey };
           dragState = { kind: 'draw', x0: pt.x, y0: pt.y };
         } else {
           actions = [];
@@ -446,6 +493,13 @@
         });
       });
 
+      toolbar.querySelectorAll('[data-size]').forEach((b) => {
+        b.addEventListener('click', () => {
+          sizeKey = b.dataset.size;
+          toolbar.querySelectorAll('[data-size]').forEach((x) => x.classList.toggle('active', x === b));
+        });
+      });
+
       toolbar.querySelectorAll('[data-color]').forEach((d) => {
         d.addEventListener('click', () => {
           color = d.dataset.color;
@@ -457,7 +511,7 @@
         b.addEventListener('click', () => {
           const act = b.dataset.act;
           if (act === 'undo') { actions.pop(); redraw(); }
-          else if (act === 'reselect') { actions = []; redraw(); sel = null; updateSelUI(); hintBar.classList.remove('hidden'); }
+          else if (act === 'reselect') { actions = []; redraw(); sel = null; updateSelUI(); }
           else if (act === 'copy') { commitText(); api.copyAndClose(exportResult()); }
           else if (act === 'save') { commitText(); api.saveAndClose(exportResult()); }
           else if (act === 'close') api.close();
@@ -474,18 +528,19 @@
       api.onInit(({ dataUrl }) => {
         dispW = window.innerWidth;
         dispH = window.innerHeight;
-        baseCanvas.width = dispW;
-        baseCanvas.height = dispH;
-        drawCanvas.width = dispW;
-        drawCanvas.height = dispH;
         const img = new Image();
         img.onload = () => {
           baseImg = img;
-          baseCanvas.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0, dispW, dispH);
-          fullSrcCanvas = document.createElement('canvas');
-          fullSrcCanvas.width = img.width;
-          fullSrcCanvas.height = img.height;
-          fullSrcCanvas.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
+          // 物理原像素 1:1 渲染，杜绝压缩模糊
+          baseCanvas.width = img.width;
+          baseCanvas.height = img.height;
+          drawCanvas.width = img.width;
+          drawCanvas.height = img.height;
+          scaleX = img.width / dispW;
+          scaleY = img.height / dispH;
+          const bctx = baseCanvas.getContext('2d', { willReadFrequently: true });
+          bctx.imageSmoothingEnabled = false;
+          bctx.drawImage(img, 0, 0);
         };
         img.src = dataUrl;
       });

@@ -1,22 +1,29 @@
 // ==================== ORBIT 完整截图与标注工作台 (Screenshot Studio) ====================
-// 支持：1) 区域框选截图（带实时尺寸标尺与选区微调）
-//       2) 专业标注：矩形、箭头、自由画笔、马赛克脱敏、文字、5色切换、逐步撤销 (Ctrl+Z)
-//       3) 支持对可视区截图 / 整页长截图直接二次进入标注模式
+// 纯图标极简工具栏 + 3 档大小切换 + 原像素无损 PNG 渲染与导出
 (function () {
   const COLORS = ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#ffffff'];
+  const SIZE_PRESETS = {
+    sm: { lineWidth: 2, fontSize: 15, mosaicBlock: 8 },
+    md: { lineWidth: 4, fontSize: 22, mosaicBlock: 13 },
+    lg: { lineWidth: 7, fontSize: 32, mosaicBlock: 20 }
+  };
 
   let overlay = null;
   let baseImg = null;
-  let mode = 'select'; // 'select' | 'annotate'
-  let tool = 'rect';   // 'rect' | 'arrow' | 'pen' | 'mosaic' | 'text'
+  let mode = 'select';
+  let tool = 'rect';
+  let sizeKey = 'md';
   let color = '#ef4444';
-  let lineWidth = 3;
   let actions = [];
   let activeDraft = null;
-  let sel = null; // { x, y, w, h } in CSS px relative to stage canvas
+  let sel = null;
   let dragState = null;
   let callbacks = {};
   let keyHandler = null;
+
+  function getSizeCfg(key) {
+    return SIZE_PRESETS[key] || SIZE_PRESETS.md;
+  }
 
   function loadImage(dataUrl) {
     return new Promise((resolve, reject) => {
@@ -44,7 +51,7 @@
   }
 
   function drawArrow(ctx, x1, y1, x2, y2, w, col) {
-    const headLen = Math.max(12, w * 4.2);
+    const headLen = Math.max(13, w * 4.2);
     const angle = Math.atan2(y2 - y1, x2 - x1);
     ctx.save();
     ctx.strokeStyle = col;
@@ -55,7 +62,6 @@
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2 - headLen * 0.65 * Math.cos(angle), y2 - headLen * 0.65 * Math.sin(angle));
     ctx.stroke();
-
     ctx.beginPath();
     ctx.moveTo(x2, y2);
     ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
@@ -65,16 +71,16 @@
     ctx.restore();
   }
 
-  function applyMosaicStroke(ctx, srcCanvas, points, brushSize) {
+  function applyMosaicStroke(ctx, srcCanvas, points, blockSize) {
     if (!points || points.length === 0) return;
-    const block = Math.max(8, Math.round(brushSize * 2.2));
+    const block = Math.max(6, Math.round(blockSize));
     const sw = srcCanvas.width;
     const sh = srcCanvas.height;
     const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
     const painted = new Set();
 
     for (const pt of points) {
-      const r = Math.max(block, brushSize * 3.2);
+      const r = block * 1.4;
       const minBx = Math.max(0, Math.floor((pt.x - r) / block));
       const maxBx = Math.min(Math.floor((sw - 1) / block), Math.floor((pt.x + r) / block));
       const minBy = Math.max(0, Math.floor((pt.y - r) / block));
@@ -101,7 +107,9 @@
   function renderAction(ctx, act, srcCanvas, scaleX, scaleY) {
     const sx = scaleX || 1;
     const sy = scaleY || 1;
-    const lw = (act.lineWidth || 3) * ((sx + sy) / 2);
+    const avgS = (sx + sy) / 2;
+    const cfg = getSizeCfg(act.sizeKey);
+    const lw = cfg.lineWidth * avgS;
     ctx.save();
     if (act.type === 'rect') {
       ctx.strokeStyle = act.color;
@@ -110,24 +118,22 @@
       ctx.strokeRect(act.x * sx, act.y * sy, act.w * sx, act.h * sy);
     } else if (act.type === 'arrow') {
       drawArrow(ctx, act.x1 * sx, act.y1 * sy, act.x2 * sx, act.y2 * sy, lw, act.color);
-    } else if (act.type === 'pen') {
-      if (act.points.length > 1) {
-        ctx.strokeStyle = act.color;
-        ctx.lineWidth = lw;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
-        ctx.beginPath();
-        ctx.moveTo(act.points[0].x * sx, act.points[0].y * sy);
-        for (let i = 1; i < act.points.length; i++) {
-          ctx.lineTo(act.points[i].x * sx, act.points[i].y * sy);
-        }
-        ctx.stroke();
+    } else if (act.type === 'pen' && act.points.length > 1) {
+      ctx.strokeStyle = act.color;
+      ctx.lineWidth = lw;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(act.points[0].x * sx, act.points[0].y * sy);
+      for (let i = 1; i < act.points.length; i++) {
+        ctx.lineTo(act.points[i].x * sx, act.points[i].y * sy);
       }
+      ctx.stroke();
     } else if (act.type === 'mosaic') {
       const scaledPts = act.points.map((p) => ({ x: p.x * sx, y: p.y * sy }));
-      applyMosaicStroke(ctx, srcCanvas, scaledPts, lw);
+      applyMosaicStroke(ctx, srcCanvas, scaledPts, cfg.mosaicBlock * avgS);
     } else if (act.type === 'text' && act.text) {
-      const fontSize = Math.round(16 * ((sx + sy) / 2));
+      const fontSize = Math.round(cfg.fontSize * avgS);
       ctx.font = `700 ${fontSize}px "Microsoft YaHei UI", system-ui, sans-serif`;
       ctx.textBaseline = 'top';
       ctx.fillStyle = 'rgba(0,0,0,0.45)';
@@ -158,24 +164,49 @@
         <div id="ss-sel-box" class="ss-sel-box hidden">
           <div id="ss-size-badge" class="ss-size-badge">0 × 0</div>
         </div>
-        <div id="ss-hint-bar" class="ss-hint-bar">拖动鼠标框选截图区域 · 双击或按 Enter 复制 · Esc 取消</div>
-        <input id="ss-text-input" class="ss-text-input hidden" type="text" placeholder="输入标注文字，回车确认" />
+        <input id="ss-text-input" class="ss-text-input hidden" type="text" placeholder="输入文字..." />
         <div id="ss-toolbar" class="ss-toolbar hidden">
-          <button type="button" class="ss-tb-btn active" data-tool="rect" title="矩形框选重点">▭ 矩形</button>
-          <button type="button" class="ss-tb-btn" data-tool="arrow" title="绘制箭头">↗ 箭头</button>
-          <button type="button" class="ss-tb-btn" data-tool="pen" title="自由画笔">✎ 画笔</button>
-          <button type="button" class="ss-tb-btn" data-tool="mosaic" title="马赛克脱敏（遮挡 IP/手机号/密码）">▦ 马赛克</button>
-          <button type="button" class="ss-tb-btn" data-tool="text" title="添加文字标注">T 文字</button>
+          <button type="button" class="ss-ico-btn active" data-tool="rect" title="矩形">
+            <svg viewBox="0 0 20 20" fill="none"><rect x="3.5" y="4.5" width="13" height="11" rx="1.8" stroke="currentColor" stroke-width="1.8"/></svg>
+          </button>
+          <button type="button" class="ss-ico-btn" data-tool="arrow" title="箭头">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 15.5L15 5M15 5H8.5M15 5V11.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="ss-ico-btn" data-tool="pen" title="画笔">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4 15.8L7.4 15L15.4 7C16 6.4 16 5.4 15.4 4.8L15.2 4.6C14.6 4 13.6 4 13 4.6L5 12.6L4 15.8Z" stroke="currentColor" stroke-width="1.65" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="ss-ico-btn" data-tool="mosaic" title="马赛克">
+            <svg viewBox="0 0 20 20" fill="none"><rect x="3.5" y="3.5" width="4" height="4" fill="currentColor"/><rect x="11.5" y="3.5" width="4" height="4" fill="currentColor"/><rect x="7.5" y="7.5" width="4" height="4" fill="currentColor"/><rect x="3.5" y="11.5" width="4" height="4" fill="currentColor"/><rect x="11.5" y="11.5" width="4" height="4" fill="currentColor"/></svg>
+          </button>
+          <button type="button" class="ss-ico-btn" data-tool="text" title="文字">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 5H15.5M10 5V15.5M7.5 15.5H12.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
           <span class="ss-tb-sep"></span>
-          <div class="ss-color-row">
-            ${COLORS.map((c) => `<button type="button" class="ss-color-dot ${c === color ? 'active' : ''}" data-color="${c}" style="background:${c};" title="切换画笔颜色"></button>`).join('')}
+          <div class="ss-size-row" title="大小">
+            <button type="button" class="ss-size-btn ${sizeKey === 'sm' ? 'active' : ''}" data-size="sm" title="小"><span style="width:5px;height:5px;"></span></button>
+            <button type="button" class="ss-size-btn ${sizeKey === 'md' ? 'active' : ''}" data-size="md" title="中"><span style="width:8px;height:8px;"></span></button>
+            <button type="button" class="ss-size-btn ${sizeKey === 'lg' ? 'active' : ''}" data-size="lg" title="大"><span style="width:12px;height:12px;"></span></button>
           </div>
           <span class="ss-tb-sep"></span>
-          <button type="button" class="ss-tb-btn" data-act="undo" title="撤销上一步 (Ctrl+Z)">↩ 撤销</button>
-          <button type="button" class="ss-tb-btn" data-act="reselect" title="重新框选区域">✂ 重选</button>
-          <button type="button" class="ss-tb-btn" data-act="save" title="另存为 PNG 文件">💾 保存</button>
-          <button type="button" class="ss-tb-btn is-primary" data-act="copy" title="复制图片到剪贴板 (Enter)">✓ 复制完成</button>
-          <button type="button" class="ss-tb-btn is-close" data-act="close" title="取消 (Esc)">✕</button>
+          <div class="ss-color-row">
+            ${COLORS.map((c) => `<button type="button" class="ss-color-dot ${c === color ? 'active' : ''}" data-color="${c}" style="background:${c};" title="颜色"></button>`).join('')}
+          </div>
+          <span class="ss-tb-sep"></span>
+          <button type="button" class="ss-ico-btn" data-act="undo" title="撤销 (Ctrl+Z)">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M7.5 6.5L4 10L7.5 13.5M4.5 10H12C14.5 10 16 11.4 16 13.5C16 14.5 15.6 15.3 14.8 15.8" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="ss-ico-btn" data-act="reselect" title="重选区域">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M6 3.5V14H16.5M3.5 6H14V16.5" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="ss-ico-btn" data-act="save" title="保存 PNG">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M10 3.8V12.2M10 12.2L6.8 9M10 12.2L13.2 9M4.2 15.5H15.8" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <button type="button" class="ss-ico-btn is-close" data-act="close" title="取消 (Esc)">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M5.5 5.5L14.5 14.5M14.5 5.5L5.5 14.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+          <button type="button" class="ss-ico-btn is-primary" data-act="copy" title="复制完成 (Enter)">
+            <svg viewBox="0 0 20 20" fill="none"><path d="M4.5 10.4L8.2 14L15.6 6.4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
         </div>
       </div>
     `;
@@ -187,11 +218,9 @@
     const dimMask = overlay.querySelector('#ss-dim-mask');
     const selBox = overlay.querySelector('#ss-sel-box');
     const sizeBadge = overlay.querySelector('#ss-size-badge');
-    const hintBar = overlay.querySelector('#ss-hint-bar');
     const toolbar = overlay.querySelector('#ss-toolbar');
     const textInput = overlay.querySelector('#ss-text-input');
 
-    // 计算适配视口的画布展示尺寸（保留超长图垂直滚动支持）
     const maxW = Math.max(360, window.innerWidth - 48);
     const maxH = Math.max(260, window.innerHeight - 92);
     const isLongImage = baseImg.height > baseImg.width * 1.65 && mode === 'annotate';
@@ -200,31 +229,33 @@
       : Math.min(1, maxW / baseImg.width, maxH / baseImg.height);
     const dispW = Math.max(200, Math.round(baseImg.width * fitScale));
     const dispH = Math.max(120, Math.round(baseImg.height * fitScale));
+    const scaleX = baseImg.width / dispW;
+    const scaleY = baseImg.height / dispH;
 
+    // CSS 尺寸适配窗口，内部画布保持 100% 原始无损物理分辨率
     stage.style.width = `${dispW}px`;
     stage.style.height = `${dispH}px`;
-    baseCanvas.width = dispW;
-    baseCanvas.height = dispH;
-    drawCanvas.width = dispW;
-    drawCanvas.height = dispH;
+    baseCanvas.style.width = `${dispW}px`;
+    baseCanvas.style.height = `${dispH}px`;
+    drawCanvas.style.width = `${dispW}px`;
+    drawCanvas.style.height = `${dispH}px`;
+    baseCanvas.width = baseImg.width;
+    baseCanvas.height = baseImg.height;
+    drawCanvas.width = baseImg.width;
+    drawCanvas.height = baseImg.height;
 
     const baseCtx = baseCanvas.getContext('2d', { willReadFrequently: true });
+    baseCtx.imageSmoothingEnabled = false;
+    baseCtx.drawImage(baseImg, 0, 0);
     const drawCtx = drawCanvas.getContext('2d');
-    baseCtx.drawImage(baseImg, 0, 0, dispW, dispH);
-
-    // 用于导出的原始高清离屏画布
-    const fullSrcCanvas = document.createElement('canvas');
-    fullSrcCanvas.width = baseImg.width;
-    fullSrcCanvas.height = baseImg.height;
-    fullSrcCanvas.getContext('2d', { willReadFrequently: true }).drawImage(baseImg, 0, 0);
 
     function redrawAnnotations() {
-      drawCtx.clearRect(0, 0, dispW, dispH);
+      drawCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
       for (const act of actions) {
-        renderAction(drawCtx, act, baseCanvas, 1, 1);
+        renderAction(drawCtx, act, baseCanvas, scaleX, scaleY);
       }
       if (activeDraft) {
-        renderAction(drawCtx, activeDraft, baseCanvas, 1, 1);
+        renderAction(drawCtx, activeDraft, baseCanvas, scaleX, scaleY);
       }
     }
 
@@ -241,20 +272,18 @@
       selBox.style.width = `${sel.w}px`;
       selBox.style.height = `${sel.h}px`;
 
-      const realW = Math.max(1, Math.round((sel.w / dispW) * baseImg.width));
-      const realH = Math.max(1, Math.round((sel.h / dispH) * baseImg.height));
+      const realW = Math.max(1, Math.round(sel.w * scaleX));
+      const realH = Math.max(1, Math.round(sel.h * scaleY));
       sizeBadge.textContent = `${realW} × ${realH}`;
 
-      // 镂空暗遮罩（只高亮选区内部）
       const x1 = sel.x;
       const y1 = sel.y;
       const x2 = sel.x + sel.w;
       const y2 = sel.y + sel.h;
       dimMask.style.clipPath = `polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1}px ${y1}px, ${x1}px ${y2}px, ${x2}px ${y2}px, ${x2}px ${y1}px, ${x1}px ${y1}px)`;
 
-      // 定位工具栏在选区正下方（若底部空间不够则贴在选区上方或内部底部）
       toolbar.classList.remove('hidden');
-      const tbW = toolbar.offsetWidth || 620;
+      const tbW = toolbar.offsetWidth || 430;
       const tbLeft = Math.max(6, Math.min(dispW - tbW - 6, sel.x + sel.w - tbW));
       const belowY = sel.y + sel.h + 10;
       const tbTop = belowY + 46 <= dispH ? belowY : Math.max(8, sel.y - 46);
@@ -265,33 +294,30 @@
     if (mode === 'annotate') {
       sel = { x: 0, y: 0, w: dispW, h: dispH };
       dimMask.classList.add('hidden');
-      hintBar.textContent = '标注模式：可选矩形 / 箭头 / 画笔 / 马赛克脱敏 / 文字 · Ctrl+Z 撤销 · Enter 复制完成';
       updateSelUI();
     }
 
     function exportResultDataUrl() {
       const box = sel && sel.w >= 4 && sel.h >= 4 ? sel : { x: 0, y: 0, w: dispW, h: dispH };
-      const sx = baseImg.width / dispW;
-      const sy = baseImg.height / dispH;
-
       const outCanvas = document.createElement('canvas');
       outCanvas.width = baseImg.width;
       outCanvas.height = baseImg.height;
       const outCtx = outCanvas.getContext('2d');
-      outCtx.drawImage(baseImg, 0, 0);
-      for (const act of actions) {
-        renderAction(outCtx, act, fullSrcCanvas, sx, sy);
-      }
+      outCtx.imageSmoothingEnabled = false;
+      outCtx.drawImage(baseCanvas, 0, 0);
+      outCtx.drawImage(drawCanvas, 0, 0);
 
-      const cx = Math.max(0, Math.round(box.x * sx));
-      const cy = Math.max(0, Math.round(box.y * sy));
-      const cw = Math.max(1, Math.min(baseImg.width - cx, Math.round(box.w * sx)));
-      const ch = Math.max(1, Math.min(baseImg.height - cy, Math.round(box.h * sy)));
+      const cx = Math.max(0, Math.round(box.x * scaleX));
+      const cy = Math.max(0, Math.round(box.y * scaleY));
+      const cw = Math.max(1, Math.min(baseImg.width - cx, Math.round(box.w * scaleX)));
+      const ch = Math.max(1, Math.min(baseImg.height - cy, Math.round(box.h * scaleY)));
 
       const cropCanvas = document.createElement('canvas');
       cropCanvas.width = cw;
       cropCanvas.height = ch;
-      cropCanvas.getContext('2d').drawImage(outCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
+      const cctx = cropCanvas.getContext('2d');
+      cctx.imageSmoothingEnabled = false;
+      cctx.drawImage(outCanvas, cx, cy, cw, ch, 0, 0, cw, ch);
       return { dataUrl: cropCanvas.toDataURL('image/png'), width: cw, height: ch };
     }
 
@@ -303,22 +329,14 @@
       textInput.value = '';
       textInput.classList.add('hidden');
       if (txt) {
-        actions.push({ type: 'text', x: tx, y: ty, text: txt, color, lineWidth });
+        actions.push({ type: 'text', x: tx, y: ty, text: txt, color, sizeKey });
         redrawAnnotations();
       }
     }
 
     textInput.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        e.preventDefault();
-        e.stopPropagation();
-        commitTextInput();
-      } else if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        textInput.value = '';
-        textInput.classList.add('hidden');
-      }
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitTextInput(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); textInput.value = ''; textInput.classList.add('hidden'); }
     });
     textInput.addEventListener('blur', commitTextInput);
 
@@ -331,40 +349,33 @@
     }
 
     stage.addEventListener('mousedown', (e) => {
-      if (e.button !== 0) return;
-      if (e.target.closest('#ss-toolbar') || e.target === textInput) return;
+      if (e.button !== 0 || e.target.closest('#ss-toolbar') || e.target === textInput) return;
       commitTextInput();
       const pt = getStagePoint(e);
 
       if (mode === 'select' && !sel) {
         dragState = { kind: 'select', x0: pt.x, y0: pt.y };
         sel = { x: pt.x, y: pt.y, w: 0, h: 0 };
-        hintBar.classList.add('hidden');
         return;
       }
 
-      // 已有选区：在选区内点击即开始标注
       if (sel && pt.x >= sel.x && pt.x <= sel.x + sel.w && pt.y >= sel.y && pt.y <= sel.y + sel.h) {
         if (tool === 'text') {
           textInput.style.left = `${Math.round(pt.x)}px`;
           textInput.style.top = `${Math.round(pt.y)}px`;
           textInput.style.color = color;
+          textInput.style.fontSize = `${getSizeCfg(sizeKey).fontSize}px`;
           textInput.dataset.x = String(pt.x);
           textInput.dataset.y = String(pt.y);
           textInput.classList.remove('hidden');
           setTimeout(() => textInput.focus(), 10);
           return;
         }
-        if (tool === 'rect') {
-          activeDraft = { type: 'rect', x: pt.x, y: pt.y, w: 0, h: 0, color, lineWidth };
-        } else if (tool === 'arrow') {
-          activeDraft = { type: 'arrow', x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y, color, lineWidth };
-        } else if (tool === 'pen' || tool === 'mosaic') {
-          activeDraft = { type: tool, points: [pt], color, lineWidth };
-        }
+        if (tool === 'rect') activeDraft = { type: 'rect', x: pt.x, y: pt.y, w: 0, h: 0, color, sizeKey };
+        else if (tool === 'arrow') activeDraft = { type: 'arrow', x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y, color, sizeKey };
+        else if (tool === 'pen' || tool === 'mosaic') activeDraft = { type: tool, points: [pt], color, sizeKey };
         dragState = { kind: 'draw', x0: pt.x, y0: pt.y };
       } else if (mode === 'select') {
-        // 点击选区外：重新拉新选区
         actions = [];
         redrawAnnotations();
         dragState = { kind: 'select', x0: pt.x, y0: pt.y };
@@ -392,22 +403,18 @@
         } else if (activeDraft.type === 'arrow') {
           activeDraft.x2 = pt.x;
           activeDraft.y2 = pt.y;
-        } else if (activeDraft.type === 'pen' || activeDraft.type === 'mosaic') {
+        } else {
           activeDraft.points.push(pt);
         }
         redrawAnnotations();
       }
     });
 
-    const finishDrag = () => {
+    window.addEventListener('mouseup', () => {
       if (!dragState) return;
       if (dragState.kind === 'select') {
-        if (!sel || sel.w < 10 || sel.h < 10) {
-          sel = null;
-          updateSelUI();
-        } else {
-          updateSelUI();
-        }
+        if (!sel || sel.w < 10 || sel.h < 10) sel = null;
+        updateSelUI();
       } else if (dragState.kind === 'draw' && activeDraft) {
         const valid =
           (activeDraft.type === 'rect' && (activeDraft.w > 3 || activeDraft.h > 3)) ||
@@ -418,9 +425,7 @@
         redrawAnnotations();
       }
       dragState = null;
-    };
-
-    window.addEventListener('mouseup', finishDrag);
+    });
 
     stage.addEventListener('dblclick', async (e) => {
       if (e.target.closest('#ss-toolbar') || !sel || sel.w < 10 || sel.h < 10) return;
@@ -431,11 +436,17 @@
       if (typeof cb === 'function') await cb(res);
     });
 
-    // 工具栏按钮交互
     toolbar.querySelectorAll('[data-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
         tool = btn.dataset.tool;
         toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+
+    toolbar.querySelectorAll('[data-size]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        sizeKey = btn.dataset.size;
+        toolbar.querySelectorAll('[data-size]').forEach((b) => b.classList.toggle('active', b === btn));
       });
     });
 
@@ -459,7 +470,6 @@
           dimMask.classList.remove('hidden');
           sel = null;
           updateSelUI();
-          hintBar.classList.remove('hidden');
         } else if (act === 'copy') {
           commitTextInput();
           const res = exportResultDataUrl();

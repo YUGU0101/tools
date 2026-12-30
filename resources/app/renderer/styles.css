@@ -13643,51 +13643,100 @@ input[type="radio"] {
   z-index: 9;
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 9px;
-  border-radius: 12px;
-  background: rgba(16, 19, 28, 0.95);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  gap: 4px;
+  padding: 5px 8px;
+  border-radius: 11px;
+  background: rgba(18, 21, 30, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
   white-space: nowrap;
   cursor: default;
 }
 
-.ss-tb-btn {
-  height: 28px;
-  padding: 0 9px;
-  border-radius: 8px;
+.ss-ico-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: #e2e8f0;
-  font-size: 12px;
-  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
+  padding: 0;
   transition: all 0.14s ease;
 }
 
-.ss-tb-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
+.ss-ico-btn svg {
+  width: 16px;
+  height: 16px;
+  display: block;
 }
 
-.ss-tb-btn.active {
-  background: rgba(212, 175, 95, 0.22);
-  border-color: rgba(212, 175, 95, 0.55);
+.ss-ico-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.ss-ico-btn.active {
+  background: rgba(212, 175, 95, 0.24);
+  border-color: rgba(212, 175, 95, 0.62);
   color: #f6d58e;
 }
 
-.ss-tb-btn.is-primary {
-  background: #d4af5f;
-  color: #14161d;
+.ss-ico-btn.is-primary {
+  background: #10b981;
+  color: #ffffff;
 }
 
-.ss-tb-btn.is-primary:hover {
-  background: #e2c176;
+.ss-ico-btn.is-primary:hover {
+  background: #059669;
 }
 
-.ss-tb-btn.is-close:hover {
-  background: rgba(239, 68, 68, 0.2);
+.ss-ico-btn.is-close:hover {
+  background: rgba(239, 68, 68, 0.22);
   color: #f87171;
+}
+
+.ss-size-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 2px;
+}
+
+.ss-size-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+}
+
+.ss-size-btn span {
+  display: block;
+  border-radius: 50%;
+  background: #cbd5e1;
+  transition: background 0.14s ease;
+}
+
+.ss-size-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.ss-size-btn.active {
+  background: rgba(212, 175, 95, 0.22);
+  border-color: rgba(212, 175, 95, 0.6);
+}
+
+.ss-size-btn.active span {
+  background: #f6d58e;
 }
 
 .ss-tb-sep {

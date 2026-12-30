@@ -2283,11 +2283,13 @@ handleTrusted('browser:capture-fullpage', async (_, wcId) => {
     const width = Math.max(320, Math.min(2600, Math.ceil(contentSize.width)));
     const height = Math.max(200, Math.min(16000, Math.ceil(contentSize.height)));
 
+    const display = screen.getPrimaryDisplay();
+    const dpiScale = Math.max(1, Math.min(2, (display && display.scaleFactor) || 1));
     const { data } = await wc.debugger.sendCommand('Page.captureScreenshot', {
       format: 'png',
       fromSurface: true,
       captureBeyondViewport: true,
-      clip: { x: 0, y: 0, width, height, scale: 1 }
+      clip: { x: 0, y: 0, width, height, scale: dpiScale }
     });
     return { dataUrl: `data:image/png;base64,${data}`, width, height };
   } finally {
