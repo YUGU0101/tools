@@ -11,7 +11,7 @@
   let overlay = null;
   let baseImg = null;
   let mode = 'select';
-  let tool = 'rect';
+  let tool = null;
   let sizeKey = 'md';
   let color = '#ef4444';
   let actions = [];
@@ -20,6 +20,8 @@
   let dragState = null;
   let callbacks = {};
   let keyHandler = null;
+  let mouseMoveHandler = null;
+  let mouseUpHandler = null;
 
   function getSizeCfg(key) {
     return SIZE_PRESETS[key] || SIZE_PRESETS.md;
@@ -38,6 +40,14 @@
     if (keyHandler) {
       window.removeEventListener('keydown', keyHandler, true);
       keyHandler = null;
+    }
+    if (mouseMoveHandler) {
+      window.removeEventListener('mousemove', mouseMoveHandler);
+      mouseMoveHandler = null;
+    }
+    if (mouseUpHandler) {
+      window.removeEventListener('mouseup', mouseUpHandler);
+      mouseUpHandler = null;
     }
     if (overlay) {
       overlay.remove();
@@ -150,7 +160,7 @@
     callbacks = { onCopy, onSave };
     baseImg = await loadImage(dataUrl);
     mode = initialMode === 'annotate' ? 'annotate' : 'select';
-    tool = 'rect';
+    tool = mode === 'annotate' ? 'rect' : null;
     actions = [];
     activeDraft = null;
 
@@ -163,10 +173,18 @@
         <div id="ss-dim-mask" class="ss-dim-mask"></div>
         <div id="ss-sel-box" class="ss-sel-box hidden">
           <div id="ss-size-badge" class="ss-size-badge">0 × 0</div>
+          <span class="ss-handle h-nw"></span>
+          <span class="ss-handle h-n"></span>
+          <span class="ss-handle h-ne"></span>
+          <span class="ss-handle h-e"></span>
+          <span class="ss-handle h-se"></span>
+          <span class="ss-handle h-s"></span>
+          <span class="ss-handle h-sw"></span>
+          <span class="ss-handle h-w"></span>
         </div>
         <input id="ss-text-input" class="ss-text-input hidden" type="text" placeholder="输入文字..." />
         <div id="ss-toolbar" class="ss-toolbar hidden">
-          <button type="button" class="ss-ico-btn active" data-tool="rect" title="矩形">
+          <button type="button" class="ss-ico-btn ${tool === 'rect' ? 'active' : ''}" data-tool="rect" title="矩形（再次点击可回到移动选框）">
             <svg viewBox="0 0 20 20" fill="none"><rect x="3.5" y="4.5" width="13" height="11" rx="1.8" stroke="currentColor" stroke-width="1.8"/></svg>
           </button>
           <button type="button" class="ss-ico-btn" data-tool="arrow" title="箭头">
@@ -275,6 +293,10 @@
       const realW = Math.max(1, Math.round(sel.w * scaleX));
       const realH = Math.max(1, Math.round(sel.h * scaleY));
       sizeBadge.textContent = `${realW} × ${realH}`;
+      sizeBadge.style.top = sel.y < 30 ? '4px' : '-26px';
+
+      const isFull = sel.x <= 1 && sel.y <= 1 && sel.w >= dispW - 2 && sel.h >= dispH - 2;
+      dimMask.classList.toggle('hidden', isFull && mode === 'annotate');
 
       const x1 = sel.x;
       const y1 = sel.y;
@@ -348,6 +370,58 @@
       };
     }
 
+    const CURSOR_MAP = {
+      nw: 'nwse-resize',
+      se: 'nwse-resize',
+      ne: 'nesw-resize',
+      sw: 'nesw-resize',
+      n: 'ns-resize',
+      s: 'ns-resize',
+      w: 'ew-resize',
+      e: 'ew-resize'
+    };
+
+    function hitTestSelection(pt) {
+      if (!sel || sel.w < 4 || sel.h < 4) return null;
+      const x1 = sel.x;
+      const y1 = sel.y;
+      const x2 = sel.x + sel.w;
+      const y2 = sel.y + sel.h;
+      const cr = 9;
+      const er = 6;
+      if (Math.abs(pt.x - x1) <= cr && Math.abs(pt.y - y1) <= cr) return 'nw';
+      if (Math.abs(pt.x - x2) <= cr && Math.abs(pt.y - y1) <= cr) return 'ne';
+      if (Math.abs(pt.x - x1) <= cr && Math.abs(pt.y - y2) <= cr) return 'sw';
+      if (Math.abs(pt.x - x2) <= cr && Math.abs(pt.y - y2) <= cr) return 'se';
+      if (pt.x >= x1 - er && pt.x <= x2 + er) {
+        if (Math.abs(pt.y - y1) <= er) return 'n';
+        if (Math.abs(pt.y - y2) <= er) return 's';
+      }
+      if (pt.y >= y1 - er && pt.y <= y2 + er) {
+        if (Math.abs(pt.x - x1) <= er) return 'w';
+        if (Math.abs(pt.x - x2) <= er) return 'e';
+      }
+      if (pt.x > x1 && pt.x < x2 && pt.y > y1 && pt.y < y2) return 'move';
+      return null;
+    }
+
+    function updateStageCursor(pt) {
+      if (dragState) {
+        if (dragState.kind === 'move') stage.style.cursor = 'move';
+        else if (dragState.kind === 'resize') stage.style.cursor = CURSOR_MAP[dragState.dir] || 'crosshair';
+        else stage.style.cursor = 'crosshair';
+        return;
+      }
+      const hit = hitTestSelection(pt);
+      if (hit && hit !== 'move') {
+        stage.style.cursor = CURSOR_MAP[hit] || 'crosshair';
+      } else if (hit === 'move') {
+        stage.style.cursor = tool ? (tool === 'text' ? 'text' : 'crosshair') : 'move';
+      } else {
+        stage.style.cursor = 'crosshair';
+      }
+    }
+
     stage.addEventListener('mousedown', (e) => {
       if (e.button !== 0 || e.target.closest('#ss-toolbar') || e.target === textInput) return;
       commitTextInput();
@@ -359,7 +433,31 @@
         return;
       }
 
-      if (sel && pt.x >= sel.x && pt.x <= sel.x + sel.w && pt.y >= sel.y && pt.y <= sel.y + sel.h) {
+      const hit = hitTestSelection(pt);
+      if (hit && hit !== 'move') {
+        dragState = {
+          kind: 'resize',
+          dir: hit,
+          start: { x1: sel.x, y1: sel.y, x2: sel.x + sel.w, y2: sel.y + sel.h }
+        };
+        updateStageCursor(pt);
+        return;
+      }
+
+      if (hit === 'move') {
+        if (!tool) {
+          dragState = {
+            kind: 'move',
+            x0: pt.x,
+            y0: pt.y,
+            origX: sel.x,
+            origY: sel.y,
+            w: sel.w,
+            h: sel.h
+          };
+          updateStageCursor(pt);
+          return;
+        }
         if (tool === 'text') {
           textInput.style.left = `${Math.round(pt.x)}px`;
           textInput.style.top = `${Math.round(pt.y)}px`;
@@ -378,14 +476,20 @@
       } else if (mode === 'select') {
         actions = [];
         redrawAnnotations();
+        tool = null;
+        toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.remove('active'));
         dragState = { kind: 'select', x0: pt.x, y0: pt.y };
         sel = { x: pt.x, y: pt.y, w: 0, h: 0 };
       }
     });
 
-    stage.addEventListener('mousemove', (e) => {
-      if (!dragState) return;
+    mouseMoveHandler = (e) => {
+      if (!overlay) return;
       const pt = getStagePoint(e);
+      if (!dragState) {
+        updateStageCursor(pt);
+        return;
+      }
       if (dragState.kind === 'select') {
         sel = {
           x: Math.min(dragState.x0, pt.x),
@@ -393,6 +497,26 @@
           w: Math.abs(pt.x - dragState.x0),
           h: Math.abs(pt.y - dragState.y0)
         };
+        updateSelUI();
+      } else if (dragState.kind === 'move') {
+        const nx = Math.max(0, Math.min(dispW - dragState.w, dragState.origX + (pt.x - dragState.x0)));
+        const ny = Math.max(0, Math.min(dispH - dragState.h, dragState.origY + (pt.y - dragState.y0)));
+        sel = { x: nx, y: ny, w: dragState.w, h: dragState.h };
+        updateSelUI();
+      } else if (dragState.kind === 'resize') {
+        let { x1, y1, x2, y2 } = dragState.start;
+        const d = dragState.dir;
+        if (d.includes('w')) x1 = pt.x;
+        if (d.includes('e')) x2 = pt.x;
+        if (d.includes('n')) y1 = pt.y;
+        if (d.includes('s')) y2 = pt.y;
+        let nx = Math.min(x1, x2);
+        let ny = Math.min(y1, y2);
+        let nw = Math.max(10, Math.abs(x2 - x1));
+        let nh = Math.max(10, Math.abs(y2 - y1));
+        if (nx + nw > dispW) nx = Math.max(0, dispW - nw);
+        if (ny + nh > dispH) ny = Math.max(0, dispH - nh);
+        sel = { x: nx, y: ny, w: nw, h: nh };
         updateSelUI();
       } else if (dragState.kind === 'draw' && activeDraft) {
         if (activeDraft.type === 'rect') {
@@ -408,9 +532,10 @@
         }
         redrawAnnotations();
       }
-    });
+    };
+    window.addEventListener('mousemove', mouseMoveHandler);
 
-    window.addEventListener('mouseup', () => {
+    mouseUpHandler = (e) => {
       if (!dragState) return;
       if (dragState.kind === 'select') {
         if (!sel || sel.w < 10 || sel.h < 10) sel = null;
@@ -425,7 +550,9 @@
         redrawAnnotations();
       }
       dragState = null;
-    });
+      if (overlay) updateStageCursor(getStagePoint(e));
+    };
+    window.addEventListener('mouseup', mouseUpHandler);
 
     stage.addEventListener('dblclick', async (e) => {
       if (e.target.closest('#ss-toolbar') || !sel || sel.w < 10 || sel.h < 10) return;
@@ -438,8 +565,9 @@
 
     toolbar.querySelectorAll('[data-tool]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        tool = btn.dataset.tool;
-        toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b === btn));
+        const next = btn.dataset.tool;
+        tool = tool === next ? null : next;
+        toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === tool));
       });
     });
 
@@ -467,6 +595,8 @@
           actions = [];
           redrawAnnotations();
           mode = 'select';
+          tool = null;
+          toolbar.querySelectorAll('[data-tool]').forEach((b) => b.classList.remove('active'));
           dimMask.classList.remove('hidden');
           sel = null;
           updateSelUI();
@@ -505,6 +635,14 @@
         const cb = callbacks.onCopy;
         closeStudio();
         if (typeof cb === 'function') await cb(res);
+      } else if (sel && sel.w >= 10 && sel.h >= 10 && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+        e.preventDefault();
+        const step = e.shiftKey ? 10 : 1;
+        if (e.key === 'ArrowLeft') sel.x = Math.max(0, sel.x - step);
+        else if (e.key === 'ArrowRight') sel.x = Math.min(dispW - sel.w, sel.x + step);
+        else if (e.key === 'ArrowUp') sel.y = Math.max(0, sel.y - step);
+        else if (e.key === 'ArrowDown') sel.y = Math.min(dispH - sel.h, sel.y + step);
+        updateSelUI();
       }
     };
     window.addEventListener('keydown', keyHandler, true);

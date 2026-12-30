@@ -46,6 +46,25 @@
       pointer-events: none;
       z-index: 4;
     }
+    .ss-handle {
+      position: absolute;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      background: #f6d58e;
+      border: 1.5px solid #0f121a;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+    }
+    .ss-handle.h-nw { left: 0; top: 0; }
+    .ss-handle.h-n  { left: 50%; top: 0; }
+    .ss-handle.h-ne { left: 100%; top: 0; }
+    .ss-handle.h-e  { left: 100%; top: 50%; }
+    .ss-handle.h-se { left: 100%; top: 100%; }
+    .ss-handle.h-s  { left: 50%; top: 100%; }
+    .ss-handle.h-sw { left: 0; top: 100%; }
+    .ss-handle.h-w  { left: 0; top: 50%; }
     .hidden { display: none !important; }
     #size-badge {
       position: absolute;
@@ -158,10 +177,18 @@
     <div id="dim-mask"></div>
     <div id="sel-box" class="hidden">
       <div id="size-badge">0 × 0</div>
+      <span class="ss-handle h-nw"></span>
+      <span class="ss-handle h-n"></span>
+      <span class="ss-handle h-ne"></span>
+      <span class="ss-handle h-e"></span>
+      <span class="ss-handle h-se"></span>
+      <span class="ss-handle h-s"></span>
+      <span class="ss-handle h-sw"></span>
+      <span class="ss-handle h-w"></span>
     </div>
     <input id="text-input" class="hidden" type="text" placeholder="输入文字..." />
     <div id="toolbar" class="hidden">
-      <button type="button" class="ss-ico-btn active" data-tool="rect" title="矩形">
+      <button type="button" class="ss-ico-btn" data-tool="rect" title="矩形（再次点击可回到移动选框）">
         <svg viewBox="0 0 20 20" fill="none"><rect x="3.5" y="4.5" width="13" height="11" rx="1.8" stroke="currentColor" stroke-width="1.8"/></svg>
       </button>
       <button type="button" class="ss-ico-btn" data-tool="arrow" title="箭头">
@@ -232,13 +259,65 @@
       let dispH = window.innerHeight;
       let scaleX = 1;
       let scaleY = 1;
-      let tool = 'rect';
+      let tool = null; // 默认 null：框选后可直接拖动移动/8方向缩放，点击工具按钮进入标注模式
       let sizeKey = 'md';
       let color = '#ef4444';
       let actions = [];
       let activeDraft = null;
       let sel = null;
       let dragState = null;
+
+      const CURSOR_MAP = {
+        nw: 'nwse-resize',
+        se: 'nwse-resize',
+        ne: 'nesw-resize',
+        sw: 'nesw-resize',
+        n: 'ns-resize',
+        s: 'ns-resize',
+        w: 'ew-resize',
+        e: 'ew-resize'
+      };
+
+      function hitTestSelection(pt) {
+        if (!sel || sel.w < 4 || sel.h < 4) return null;
+        const x1 = sel.x;
+        const y1 = sel.y;
+        const x2 = sel.x + sel.w;
+        const y2 = sel.y + sel.h;
+        const cr = 9; // 角点热区
+        const er = 6; // 边框热区
+        if (Math.abs(pt.x - x1) <= cr && Math.abs(pt.y - y1) <= cr) return 'nw';
+        if (Math.abs(pt.x - x2) <= cr && Math.abs(pt.y - y1) <= cr) return 'ne';
+        if (Math.abs(pt.x - x1) <= cr && Math.abs(pt.y - y2) <= cr) return 'sw';
+        if (Math.abs(pt.x - x2) <= cr && Math.abs(pt.y - y2) <= cr) return 'se';
+        if (pt.x >= x1 - er && pt.x <= x2 + er) {
+          if (Math.abs(pt.y - y1) <= er) return 'n';
+          if (Math.abs(pt.y - y2) <= er) return 's';
+        }
+        if (pt.y >= y1 - er && pt.y <= y2 + er) {
+          if (Math.abs(pt.x - x1) <= er) return 'w';
+          if (Math.abs(pt.x - x2) <= er) return 'e';
+        }
+        if (pt.x > x1 && pt.x < x2 && pt.y > y1 && pt.y < y2) return 'move';
+        return null;
+      }
+
+      function updateStageCursor(pt) {
+        if (dragState) {
+          if (dragState.kind === 'move') stage.style.cursor = 'move';
+          else if (dragState.kind === 'resize') stage.style.cursor = CURSOR_MAP[dragState.dir] || 'crosshair';
+          else stage.style.cursor = 'crosshair';
+          return;
+        }
+        const hit = hitTestSelection(pt);
+        if (hit && hit !== 'move') {
+          stage.style.cursor = CURSOR_MAP[hit] || 'crosshair';
+        } else if (hit === 'move') {
+          stage.style.cursor = tool ? (tool === 'text' ? 'text' : 'crosshair') : 'move';
+        } else {
+          stage.style.cursor = 'crosshair';
+        }
+      }
 
       function getSizeCfg(key) {
         return SIZE_PRESETS[key] || SIZE_PRESETS.md;
@@ -418,7 +497,30 @@
           sel = { x: pt.x, y: pt.y, w: 0, h: 0 };
           return;
         }
-        if (pt.x >= sel.x && pt.x <= sel.x + sel.w && pt.y >= sel.y && pt.y <= sel.y + sel.h) {
+        const hit = hitTestSelection(pt);
+        if (hit && hit !== 'move') {
+          dragState = {
+            kind: 'resize',
+            dir: hit,
+            start: { x1: sel.x, y1: sel.y, x2: sel.x + sel.w, y2: sel.y + sel.h }
+          };
+          updateStageCursor(pt);
+          return;
+        }
+        if (hit === 'move') {
+          if (!tool) {
+            dragState = {
+              kind: 'move',
+              x0: pt.x,
+              y0: pt.y,
+              origX: sel.x,
+              origY: sel.y,
+              w: sel.w,
+              h: sel.h
+            };
+            updateStageCursor(pt);
+            return;
+          }
           if (tool === 'text') {
             textInput.style.left = `${Math.round(pt.x)}px`;
             textInput.style.top = `${Math.round(pt.y)}px`;
@@ -437,16 +539,41 @@
         } else {
           actions = [];
           redraw();
+          tool = null;
+          toolbar.querySelectorAll('[data-tool]').forEach((x) => x.classList.remove('active'));
           dragState = { kind: 'select', x0: pt.x, y0: pt.y };
           sel = { x: pt.x, y: pt.y, w: 0, h: 0 };
         }
       });
 
       window.addEventListener('mousemove', (e) => {
-        if (!dragState) return;
         const pt = { x: Math.max(0, Math.min(dispW, e.clientX)), y: Math.max(0, Math.min(dispH, e.clientY)) };
+        if (!dragState) {
+          updateStageCursor(pt);
+          return;
+        }
         if (dragState.kind === 'select') {
           sel = { x: Math.min(dragState.x0, pt.x), y: Math.min(dragState.y0, pt.y), w: Math.abs(pt.x - dragState.x0), h: Math.abs(pt.y - dragState.y0) };
+          updateSelUI();
+        } else if (dragState.kind === 'move') {
+          const nx = Math.max(0, Math.min(dispW - dragState.w, dragState.origX + (pt.x - dragState.x0)));
+          const ny = Math.max(0, Math.min(dispH - dragState.h, dragState.origY + (pt.y - dragState.y0)));
+          sel = { x: nx, y: ny, w: dragState.w, h: dragState.h };
+          updateSelUI();
+        } else if (dragState.kind === 'resize') {
+          let { x1, y1, x2, y2 } = dragState.start;
+          const d = dragState.dir;
+          if (d.includes('w')) x1 = pt.x;
+          if (d.includes('e')) x2 = pt.x;
+          if (d.includes('n')) y1 = pt.y;
+          if (d.includes('s')) y2 = pt.y;
+          let nx = Math.min(x1, x2);
+          let ny = Math.min(y1, y2);
+          let nw = Math.max(10, Math.abs(x2 - x1));
+          let nh = Math.max(10, Math.abs(y2 - y1));
+          if (nx + nw > dispW) nx = Math.max(0, dispW - nw);
+          if (ny + nh > dispH) ny = Math.max(0, dispH - nh);
+          sel = { x: nx, y: ny, w: nw, h: nh };
           updateSelUI();
         } else if (dragState.kind === 'draw' && activeDraft) {
           if (activeDraft.type === 'rect') {
@@ -463,7 +590,7 @@
         }
       });
 
-      window.addEventListener('mouseup', () => {
+      window.addEventListener('mouseup', (e) => {
         if (!dragState) return;
         if (dragState.kind === 'select') {
           if (!sel || sel.w < 10 || sel.h < 10) sel = null;
@@ -478,18 +605,20 @@
           redraw();
         }
         dragState = null;
+        updateStageCursor({ x: e.clientX, y: e.clientY });
       });
 
-      stage.addEventListener('dblclick', () => {
-        if (!sel || sel.w < 10 || sel.h < 10) return;
+      stage.addEventListener('dblclick', (e) => {
+        if (e.target.closest('#toolbar') || !sel || sel.w < 10 || sel.h < 10) return;
         commitText();
         api.copyAndClose(exportResult());
       });
 
       toolbar.querySelectorAll('[data-tool]').forEach((b) => {
         b.addEventListener('click', () => {
-          tool = b.dataset.tool;
-          toolbar.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', x === b));
+          const next = b.dataset.tool;
+          tool = tool === next ? null : next;
+          toolbar.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', x.dataset.tool === tool));
         });
       });
 
@@ -511,7 +640,14 @@
         b.addEventListener('click', () => {
           const act = b.dataset.act;
           if (act === 'undo') { actions.pop(); redraw(); }
-          else if (act === 'reselect') { actions = []; redraw(); sel = null; updateSelUI(); }
+          else if (act === 'reselect') {
+            actions = [];
+            redraw();
+            sel = null;
+            tool = null;
+            toolbar.querySelectorAll('[data-tool]').forEach((x) => x.classList.remove('active'));
+            updateSelUI();
+          }
           else if (act === 'copy') { commitText(); api.copyAndClose(exportResult()); }
           else if (act === 'save') { commitText(); api.saveAndClose(exportResult()); }
           else if (act === 'close') api.close();
@@ -523,6 +659,15 @@
         if (e.key === 'Escape') { e.preventDefault(); api.close(); }
         else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); actions.pop(); redraw(); }
         else if (e.key === 'Enter' && sel && sel.w >= 10 && sel.h >= 10) { e.preventDefault(); commitText(); api.copyAndClose(exportResult()); }
+        else if (sel && sel.w >= 10 && sel.h >= 10 && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          e.preventDefault();
+          const step = e.shiftKey ? 10 : 1;
+          if (e.key === 'ArrowLeft') sel.x = Math.max(0, sel.x - step);
+          else if (e.key === 'ArrowRight') sel.x = Math.min(dispW - sel.w, sel.x + step);
+          else if (e.key === 'ArrowUp') sel.y = Math.max(0, sel.y - step);
+          else if (e.key === 'ArrowDown') sel.y = Math.min(dispH - sel.h, sel.y + step);
+          updateSelUI();
+        }
       });
 
       api.onInit(({ dataUrl }) => {
