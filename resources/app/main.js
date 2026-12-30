@@ -1,5 +1,5 @@
 const { validateFillTarget, webOrigin, isTrustedUi } = require('./src/security-boundaries');
-const { app, BrowserWindow, ipcMain, dialog, Menu, clipboard, session, shell, nativeImage, webContents, powerMonitor, desktopCapturer, screen, globalShortcut } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, clipboard, session, shell, nativeImage, webContents, webFrameMain, powerMonitor, desktopCapturer, screen, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const tls = require('tls');
@@ -879,6 +879,29 @@ function matchesCustomShortcut(input, comboStr) {
           });
         }
         return { action: 'deny' };
+      });
+
+      // 主进程级全帧（含主页面与所有同源/子标签 iframe）注入打印桥接，无视页面 CSP 与子帧隔离限制
+      const injectPrintBridgeToFrame = (frame) => {
+        if (!frame || frame.isDestroyed?.()) return;
+        const furl = String(frame.url || '');
+        if (furl && !/^(https?:|about:blank)/i.test(furl)) return;
+        try {
+          frame.executeJavaScript(WEBVIEW_PRINT_BRIDGE_MAIN_WORLD, false).catch(() => {});
+        } catch {}
+      };
+      contents.on('dom-ready', () => {
+        try {
+          if (contents.mainFrame) {
+            for (const f of contents.mainFrame.framesInSubtree) injectPrintBridgeToFrame(f);
+          }
+        } catch {}
+      });
+      contents.on('did-frame-finish-load', (_, _isMainFrame, frameProcessId, frameRoutingId) => {
+        try {
+          const frame = webFrameMain.fromId(frameProcessId, frameRoutingId);
+          injectPrintBridgeToFrame(frame);
+        } catch {}
       });
 
       contents.on('context-menu', (event, params) => {
@@ -2360,6 +2383,152 @@ handleTrusted('browser:print-webview', async (_, wcId) => {
   });
 });
 
+// 注入到 webview 主帧及所有子 iframe 主世界的打印拦截脚本（幂等、覆盖 vue-print-nb / print-js / execCommand / 嵌套 iframe）
+const WEBVIEW_PRINT_BRIDGE_MAIN_WORLD = `
+(function () {
+  var topWin = window;
+  try { if (window.top && window.top.postMessage) topWin = window.top; } catch (e) {}
+
+  function emitPrint(isIframe, targetDoc) {
+    try {
+      var doc = targetDoc || document;
+      var html = '';
+      var asFragment = Boolean(isIframe || window !== topWin);
+      if (asFragment && doc && doc.documentElement) {
+        html = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+      }
+      var bUrl = window.location.href;
+      if (!/^https?:/i.test(bUrl)) {
+        try { if (window.parent && /^https?:/i.test(window.parent.location.href)) bUrl = window.parent.location.href; } catch (e) {}
+      }
+      topWin.postMessage({
+        __orbitPrintBridge: true,
+        isIframe: asFragment,
+        html: html,
+        baseUrl: bUrl
+      }, '*');
+    } catch (e) {}
+  }
+
+  function installOnWindow(win, isSubFrame) {
+    try {
+      if (!win || !win.document) return;
+      var doc = win.document;
+
+      // 每次调用都强制刷新 win.print（防止 doc.open() 重置内部 DOMWindow 后回退为原生空函数）
+      win.print = function () {
+        emitPrint(Boolean(isSubFrame || win !== topWin), win.document);
+      };
+      if (win.Window && win.Window.prototype && !win.Window.prototype.__orbitProtoPrintPatched) {
+        win.Window.prototype.__orbitProtoPrintPatched = true;
+        win.Window.prototype.print = function () {
+          var w = (this && this.document) ? this : win;
+          emitPrint(Boolean(w !== topWin), w.document);
+        };
+      }
+
+      if (win.Document && win.Document.prototype && !win.Document.prototype.__orbitDocProtoPatched) {
+        win.Document.prototype.__orbitDocProtoPatched = true;
+        var dp = win.Document.prototype;
+        if (typeof dp.execCommand === 'function') {
+          var origExec = dp.execCommand;
+          dp.execCommand = function (cmd) {
+            if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
+              emitPrint(Boolean(this !== topWin.document), this);
+              return true;
+            }
+            return origExec.apply(this, arguments);
+          };
+        }
+        if (typeof dp.open === 'function') {
+          var origOpen = dp.open;
+          dp.open = function () {
+            var r = origOpen.apply(this, arguments);
+            try { if (this.defaultView) installOnWindow(this.defaultView, this !== topWin.document); } catch (e) {}
+            return r;
+          };
+        }
+        if (typeof dp.close === 'function') {
+          var origClose = dp.close;
+          dp.close = function () {
+            var r = origClose.apply(this, arguments);
+            try { if (this.defaultView) installOnWindow(this.defaultView, this !== topWin.document); } catch (e) {}
+            return r;
+          };
+        }
+      }
+
+      if (doc && typeof doc.execCommand === 'function' && !doc.__orbitOwnExecPatched) {
+        doc.__orbitOwnExecPatched = true;
+        var ownExec = doc.execCommand.bind(doc);
+        doc.execCommand = function (cmd) {
+          if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
+            emitPrint(Boolean(isSubFrame || doc !== topWin.document), doc);
+            return true;
+          }
+          return ownExec.apply(doc, arguments);
+        };
+      }
+
+      if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype && !win.HTMLIFrameElement.prototype.__orbitIframeGettersPatched) {
+        var ip = win.HTMLIFrameElement.prototype;
+        ip.__orbitIframeGettersPatched = true;
+        var cwDesc = Object.getOwnPropertyDescriptor(ip, 'contentWindow');
+        if (cwDesc && typeof cwDesc.get === 'function' && cwDesc.configurable) {
+          var origCwGet = cwDesc.get;
+          Object.defineProperty(ip, 'contentWindow', {
+            configurable: true,
+            enumerable: cwDesc.enumerable,
+            get: function () {
+              var cw = origCwGet.call(this);
+              if (cw) installOnWindow(cw, true);
+              return cw;
+            }
+          });
+        }
+        var cdDesc = Object.getOwnPropertyDescriptor(ip, 'contentDocument');
+        if (cdDesc && typeof cdDesc.get === 'function' && cdDesc.configurable) {
+          var origCdGet = cdDesc.get;
+          Object.defineProperty(ip, 'contentDocument', {
+            configurable: true,
+            enumerable: cdDesc.enumerable,
+            get: function () {
+              var cd = origCdGet.call(this);
+              try {
+                var cw2 = cwDesc && cwDesc.get ? cwDesc.get.call(this) : this.contentWindow;
+                if (cw2) installOnWindow(cw2, true);
+              } catch (e) {}
+              return cd;
+            }
+          });
+        }
+      }
+
+      if (!win.__orbitCaptureLoadBound) {
+        win.__orbitCaptureLoadBound = true;
+        // 捕获阶段先于业务代码 iframe.onload 执行，确保 src 跳转或 doc.open 重建窗口后第一时间覆盖 print
+        win.addEventListener('load', function (ev) {
+          var t = ev && ev.target;
+          if (t && t.tagName === 'IFRAME') {
+            try { if (t.contentWindow) installOnWindow(t.contentWindow, true); } catch (e) {}
+          }
+        }, true);
+      }
+    } catch (e) {}
+  }
+
+  installOnWindow(window, window !== topWin);
+  window.__orbitPrintBridgeInstalled = true;
+
+  try {
+    var frames = document.querySelectorAll('iframe');
+    for (var i = 0; i < frames.length; i++) {
+      try { if (frames[i].contentWindow) installOnWindow(frames[i].contentWindow, true); } catch (e) {}
+    }
+  } catch (e) {}
+})();
+`;
+
 // 接管网页内 JS 调用的 window.print() 与 iframe.contentWindow.print()（解决 Electron <webview> 内点击打印按钮无反应的问题）
 const lastWebviewPrintAt = new Map();
 ipcMain.on('webview:print-request', (event, payload) => {
@@ -2368,7 +2537,7 @@ ipcMain.on('webview:print-request', (event, payload) => {
 
   const now = Date.now();
   const prev = lastWebviewPrintAt.get(wc.id) || 0;
-  if (now - prev < 1200) return;
+  if (now - prev < 900) return;
   lastWebviewPrintAt.set(wc.id, now);
 
   const isIframe = Boolean(payload && payload.isIframe);
@@ -2378,13 +2547,17 @@ ipcMain.on('webview:print-request', (event, payload) => {
   if (isIframe && rawHtml && rawHtml.length <= 15 * 1024 * 1024) {
     // 剥离打印 DOM 中冗余的 <script>，避免重复请求 404 脚本或触发副作用；补齐 <base> 保留相对 CSS/图片路径
     let cleanHtml = rawHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-    if (/^https?:\/\//i.test(rawBase) && !/<base\b/i.test(cleanHtml)) {
-      const safeBase = rawBase.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const printHelperStyle = `<style id="__orbit-print-helper-style">@media screen{body{background:#fff;margin:0 auto;padding:18px 24px 36px;}}@media print{#__orbit-print-bar{display:none!important;}}</style>`;
+    const baseNoHash = rawBase.split('#')[0];
+    if (/^https?:\/\//i.test(baseNoHash) && !/<base\b/i.test(cleanHtml)) {
+      const safeBase = baseNoHash.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
       if (/<head\b[^>]*>/i.test(cleanHtml)) {
-        cleanHtml = cleanHtml.replace(/<head\b[^>]*>/i, (m) => `${m}<base href="${safeBase}">`);
+        cleanHtml = cleanHtml.replace(/<head\b[^>]*>/i, (m) => `${m}<base href="${safeBase}">${printHelperStyle}`);
       } else {
-        cleanHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><base href="${safeBase}"></head><body>${cleanHtml}</body></html>`;
+        cleanHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><base href="${safeBase}">${printHelperStyle}</head><body>${cleanHtml}</body></html>`;
       }
+    } else if (/<head\b[^>]*>/i.test(cleanHtml)) {
+      cleanHtml = cleanHtml.replace(/<head\b[^>]*>/i, (m) => `${m}${printHelperStyle}`);
     }
 
     const tmpFile = path.join(os.tmpdir(), `orbit-print-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`);
@@ -2398,10 +2571,12 @@ ipcMain.on('webview:print-request', (event, payload) => {
     const hostWin = (wc.hostWebContents && BrowserWindow.fromWebContents(wc.hostWebContents)) || (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined);
     const printWin = new BrowserWindow({
       parent: hostWin && !hostWin.isDestroyed() ? hostWin : undefined,
-      show: false,
-      width: 1024,
-      height: 768,
-      skipTaskbar: true,
+      title: '打印预览 - ORBIT',
+      show: true,
+      width: 980,
+      height: 760,
+      autoHideMenuBar: true,
+      backgroundColor: '#ffffff',
       webPreferences: {
         session: wc.session,
         contextIsolation: true,
@@ -2419,19 +2594,29 @@ ipcMain.on('webview:print-request', (event, payload) => {
       try { if (!printWin.isDestroyed()) printWin.close(); } catch {}
       try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
     };
-    const guardTimer = setTimeout(cleanup, 120000);
+    const guardTimer = setTimeout(cleanup, 300000);
+
+    printWin.webContents.on('before-input-event', (ev, input) => {
+      if (input.type === 'keyDown' && (input.control || input.meta) && !input.shift && !input.alt && String(input.key || '').toLowerCase() === 'p') {
+        ev.preventDefault();
+        if (!printWin.isDestroyed()) {
+          printWin.webContents.print({ silent: false, printBackground: true }, (ok) => { if (ok) cleanup(); });
+        }
+      } else if (input.type === 'keyDown' && input.key === 'Escape') {
+        ev.preventDefault();
+        cleanup();
+      }
+    });
 
     printWin.webContents.once('did-finish-load', () => {
       setTimeout(() => {
         if (printWin.isDestroyed()) { cleanup(); return; }
-        printWin.webContents.print({ silent: false, printBackground: true }, (success, failureReason) => {
-          if (!success && failureReason && failureReason !== 'cancelled' && !wc.isDestroyed()) {
-            // 若隐藏窗口被系统策略拒绝弹窗，自动回退为主 webview 打印，确保不静默失败
-            wc.print({ silent: false, printBackground: true }, () => {});
-          }
-          cleanup();
+        printWin.focus();
+        printWin.webContents.print({ silent: false, printBackground: true }, (success) => {
+          // 打印完成自动关闭预览窗；若用户点取消则保留预览窗方便检查排版（关窗时自动清理临时文件）
+          if (success) cleanup();
         });
-      }, 220);
+      }, 260);
     });
     printWin.webContents.once('did-fail-load', cleanup);
     printWin.on('closed', cleanup);

@@ -1588,10 +1588,11 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
 
 // ==================== 网页内打印桥接（解决 Electron <webview> 中 window.print / iframe.contentWindow.print 无反应） ====================
 (function installWebviewPrintBridge() {
-  if (typeof window === 'undefined' || typeof ipcRenderer === 'undefined' || !ipcRenderer || typeof webFrame === 'undefined' || !webFrame || typeof webFrame.executeJavaScript !== 'function') return;
+  if (typeof window === 'undefined' || typeof ipcRenderer === 'undefined' || !ipcRenderer) return;
 
+  // 接收顶层或任意嵌套子 iframe 发送的打印请求并转发至主进程
   window.addEventListener('message', (event) => {
-    if (event.source !== window) return;
+    if (!event || !event.source) return;
     const data = event.data;
     if (!data || data.__orbitPrintBridge !== true) return;
     ipcRenderer.send('webview:print-request', {
@@ -1601,22 +1602,30 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
     });
   });
 
+  if (typeof webFrame === 'undefined' || !webFrame || typeof webFrame.executeJavaScript !== 'function') return;
+
   const mainWorldHook = `
     (function () {
-      if (window.__orbitPrintBridgeInstalled) return;
-      window.__orbitPrintBridgeInstalled = true;
+      var topWin = window;
+      try { if (window.top && window.top.postMessage) topWin = window.top; } catch (e) {}
 
       function emitPrint(isIframe, targetDoc) {
         try {
+          var doc = targetDoc || document;
           var html = '';
-          if (isIframe && targetDoc && targetDoc.documentElement) {
-            html = '<!DOCTYPE html>' + targetDoc.documentElement.outerHTML;
+          var asFragment = Boolean(isIframe || window !== topWin);
+          if (asFragment && doc && doc.documentElement) {
+            html = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
           }
-          window.postMessage({
+          var bUrl = window.location.href;
+          if (!/^https?:/i.test(bUrl)) {
+            try { if (window.parent && /^https?:/i.test(window.parent.location.href)) bUrl = window.parent.location.href; } catch (e) {}
+          }
+          topWin.postMessage({
             __orbitPrintBridge: true,
-            isIframe: Boolean(isIframe),
+            isIframe: asFragment,
             html: html,
-            baseUrl: window.location.href
+            baseUrl: bUrl
           }, '*');
         } catch (e) {}
       }
@@ -1624,43 +1633,59 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
       function installOnWindow(win, isSubFrame) {
         try {
           if (!win || !win.document) return;
-          if (!win.__orbitPrintPatched) {
-            win.__orbitPrintPatched = true;
-            win.print = function () {
-              emitPrint(isSubFrame, win.document);
-            };
-          }
           var doc = win.document;
-          if (doc && typeof doc.execCommand === 'function' && !doc.__orbitExecPrintPatched) {
-            doc.__orbitExecPrintPatched = true;
-            var origExec = doc.execCommand.bind(doc);
-            doc.execCommand = function (cmd) {
-              if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
-                emitPrint(isSubFrame, doc);
-                return true;
-              }
-              return origExec.apply(doc, arguments);
+
+          win.print = function () {
+            emitPrint(Boolean(isSubFrame || win !== topWin), win.document);
+          };
+          if (win.Window && win.Window.prototype && !win.Window.prototype.__orbitProtoPrintPatched) {
+            win.Window.prototype.__orbitProtoPrintPatched = true;
+            win.Window.prototype.print = function () {
+              var w = (this && this.document) ? this : win;
+              emitPrint(Boolean(w !== topWin), w.document);
             };
           }
-          if (doc && win.Document && win.Document.prototype && typeof win.Document.prototype.execCommand === 'function' && !win.Document.prototype.__orbitExecPrintPatched) {
-            win.Document.prototype.__orbitExecPrintPatched = true;
-            var origProtoExec = win.Document.prototype.execCommand;
-            win.Document.prototype.execCommand = function (cmd) {
-              if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
-                emitPrint(this !== window.document, this);
-                return true;
-              }
-              return origProtoExec.apply(this, arguments);
-            };
+
+          if (win.Document && win.Document.prototype && !win.Document.prototype.__orbitDocProtoPatched) {
+            win.Document.prototype.__orbitDocProtoPatched = true;
+            var dp = win.Document.prototype;
+            if (typeof dp.execCommand === 'function') {
+              var origExec = dp.execCommand;
+              dp.execCommand = function (cmd) {
+                if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
+                  emitPrint(Boolean(this !== topWin.document), this);
+                  return true;
+                }
+                return origExec.apply(this, arguments);
+              };
+            }
+            if (typeof dp.open === 'function') {
+              var origOpen = dp.open;
+              dp.open = function () {
+                var r = origOpen.apply(this, arguments);
+                try { if (this.defaultView) installOnWindow(this.defaultView, this !== topWin.document); } catch (e) {}
+                return r;
+              };
+            }
+            if (typeof dp.close === 'function') {
+              var origClose = dp.close;
+              dp.close = function () {
+                var r = origClose.apply(this, arguments);
+                try { if (this.defaultView) installOnWindow(this.defaultView, this !== topWin.document); } catch (e) {}
+                return r;
+              };
+            }
           }
-          if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype && !win.HTMLIFrameElement.prototype.__orbitCwPatched) {
-            var desc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
-            if (desc && typeof desc.get === 'function' && desc.configurable) {
-              win.HTMLIFrameElement.prototype.__orbitCwPatched = true;
-              var origCwGet = desc.get;
-              Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentWindow', {
+
+          if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype && !win.HTMLIFrameElement.prototype.__orbitIframeGettersPatched) {
+            var ip = win.HTMLIFrameElement.prototype;
+            ip.__orbitIframeGettersPatched = true;
+            var cwDesc = Object.getOwnPropertyDescriptor(ip, 'contentWindow');
+            if (cwDesc && typeof cwDesc.get === 'function' && cwDesc.configurable) {
+              var origCwGet = cwDesc.get;
+              Object.defineProperty(ip, 'contentWindow', {
                 configurable: true,
-                enumerable: desc.enumerable,
+                enumerable: cwDesc.enumerable,
                 get: function () {
                   var cw = origCwGet.call(this);
                   if (cw) installOnWindow(cw, true);
@@ -1668,66 +1693,38 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
                 }
               });
             }
+            var cdDesc = Object.getOwnPropertyDescriptor(ip, 'contentDocument');
+            if (cdDesc && typeof cdDesc.get === 'function' && cdDesc.configurable) {
+              var origCdGet = cdDesc.get;
+              Object.defineProperty(ip, 'contentDocument', {
+                configurable: true,
+                enumerable: cdDesc.enumerable,
+                get: function () {
+                  var cd = origCdGet.call(this);
+                  try {
+                    var cw2 = cwDesc && cwDesc.get ? cwDesc.get.call(this) : this.contentWindow;
+                    if (cw2) installOnWindow(cw2, true);
+                  } catch (e) {}
+                  return cd;
+                }
+              });
+            }
           }
-          if (isSubFrame && doc && typeof doc.close === 'function' && !doc.__orbitClosePatched) {
-            doc.__orbitClosePatched = true;
-            var origFrameClose = doc.close.bind(doc);
-            doc.close = function () {
-              var res = origFrameClose();
-              try { installOnWindow(win, true); } catch (e) {}
-              return res;
-            };
+
+          if (!win.__orbitCaptureLoadBound) {
+            win.__orbitCaptureLoadBound = true;
+            win.addEventListener('load', function (ev) {
+              var t = ev && ev.target;
+              if (t && t.tagName === 'IFRAME') {
+                try { if (t.contentWindow) installOnWindow(t.contentWindow, true); } catch (e) {}
+              }
+            }, true);
           }
         } catch (e) {}
       }
 
-      // 1. 顶层窗口与所有同源子 iframe 统一挂接 print() 与 execCommand('print')
-      installOnWindow(window, false);
-
-      function scanIframes(root) {
-        if (!root || !root.querySelectorAll) return;
-        var list = root.querySelectorAll('iframe');
-        for (var i = 0; i < list.length; i++) {
-          var f = list[i];
-          try { if (f.contentWindow) installOnWindow(f.contentWindow, true); } catch (e) {}
-          if (!f.__orbitPrintLoadBound) {
-            f.__orbitPrintLoadBound = true;
-            f.addEventListener('load', function () {
-              try { if (this.contentWindow) installOnWindow(this.contentWindow, true); } catch (e) {}
-            });
-          }
-        }
-      }
-
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', function () { scanIframes(document); }, { once: true });
-      } else {
-        scanIframes(document);
-      }
-
-      try {
-        var obs = new MutationObserver(function (mutations) {
-          for (var i = 0; i < mutations.length; i++) {
-            var added = mutations[i].addedNodes;
-            for (var j = 0; j < added.length; j++) {
-              var n = added[j];
-              if (!n || n.nodeType !== 1) continue;
-              if (n.tagName === 'IFRAME') {
-                try { if (n.contentWindow) installOnWindow(n.contentWindow, true); } catch (e) {}
-                if (!n.__orbitPrintLoadBound) {
-                  n.__orbitPrintLoadBound = true;
-                  n.addEventListener('load', function () {
-                    try { if (this.contentWindow) installOnWindow(this.contentWindow, true); } catch (e) {}
-                  });
-                }
-              } else if (n.querySelectorAll) {
-                scanIframes(n);
-              }
-            }
-          }
-        });
-        obs.observe(document.documentElement || document, { childList: true, subtree: true });
-      } catch (e) {}
+      installOnWindow(window, window !== topWin);
+      window.__orbitPrintBridgeInstalled = true;
     })();
   `;
 
