@@ -2383,26 +2383,141 @@ handleTrusted('browser:print-webview', async (_, wcId) => {
   });
 });
 
-// 注入到 webview 主帧及所有子 iframe 主世界的打印拦截脚本（幂等、覆盖 vue-print-nb / print-js / execCommand / 嵌套 iframe）
+// 注入到 webview 主帧及所有子 iframe 主世界的打印拦截脚本（幂等、覆盖 PDF blob iframe / print-js / vue-print-nb / execCommand / 嵌套 iframe）
 const WEBVIEW_PRINT_BRIDGE_MAIN_WORLD = `
 (function () {
   var topWin = window;
   try { if (window.top && window.top.postMessage) topWin = window.top; } catch (e) {}
 
-  function emitPrint(isIframe, targetDoc) {
+  function arrayBufferToBase64(buf) {
+    var bytes = new Uint8Array(buf);
+    var chunks = [];
+    var chunkSize = 0x8000;
+    for (var i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(chunks.join(''));
+  }
+
+  function resolveFrameSrc(targetWin, targetDoc, allowBlobFallback) {
+    var candidates = [];
+    try { if (targetWin && targetWin.location && targetWin.location.href) candidates.push(targetWin.location.href); } catch (e) {}
+    try { if (targetDoc && targetDoc.URL) candidates.push(targetDoc.URL); } catch (e) {}
+    try { if (targetWin && targetWin.frameElement && targetWin.frameElement.src) candidates.push(targetWin.frameElement.src); } catch (e) {}
+    try {
+      var list = document.querySelectorAll('iframe');
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].contentWindow === targetWin || list[i].contentDocument === targetDoc) {
+          if (list[i].src) candidates.push(list[i].src);
+        }
+      }
+    } catch (e) {}
+    try {
+      if (topWin && topWin.document && topWin.document !== document) {
+        var list2 = topWin.document.querySelectorAll('iframe');
+        for (var j = 0; j < list2.length; j++) {
+          if (list2[j].contentWindow === targetWin || list2[j].contentDocument === targetDoc) {
+            if (list2[j].src) candidates.push(list2[j].src);
+          }
+        }
+      }
+    } catch (e) {}
+    try {
+      var emb = targetDoc && targetDoc.querySelector && targetDoc.querySelector('embed[type="application/pdf"], object[type="application/pdf"]');
+      if (emb) {
+        var esrc = emb.getAttribute('original-url') || emb.src || emb.getAttribute('src') || emb.getAttribute('data') || '';
+        if (esrc) candidates.push(esrc);
+      }
+    } catch (e) {}
+    for (var k = 0; k < candidates.length; k++) {
+      var u = String(candidates[k] || '').trim();
+      if (u && !/^about:blank$/i.test(u) && !/^javascript:/i.test(u)) return u;
+    }
+    if (allowBlobFallback) {
+      try {
+        var allIf = (topWin && topWin.document ? topWin.document : document).querySelectorAll('iframe');
+        for (var m = allIf.length - 1; m >= 0; m--) {
+          var fs = String(allIf[m].src || '').trim();
+          if (/^(blob:|data:application\/pdf)/i.test(fs) || /\.pdf(?:$|[?#])/i.test(fs)) return fs;
+        }
+      } catch (e) {}
+    }
+    return '';
+  }
+
+  function emitPrint(isIframe, targetDoc, targetWin) {
     try {
       var doc = targetDoc || document;
+      var win = targetWin || (doc && doc.defaultView) || window;
+      var bUrl = window.location.href;
+      if (!/^https?:/i.test(bUrl)) {
+        try { if (topWin && /^https?:/i.test(topWin.location.href)) bUrl = topWin.location.href; } catch (e) {}
+      }
+
+      var isPdfDom = Boolean(
+        (doc && doc.contentType === 'application/pdf') ||
+        (doc && doc.querySelector && doc.querySelector('embed[type="application/pdf"], object[type="application/pdf"]'))
+      );
+      var frameUrl = resolveFrameSrc(win, doc, isPdfDom);
+
+      // 若打印目标是 PDF（如 print-js 的 blob: PDF iframe 或后端 PDF 接口 iframe），在父窗口直接抓取原始 PDF 字节流发给主进程渲染
+      if (isPdfDom || /^(blob:|data:application\/pdf)/i.test(frameUrl) || /\.pdf(?:$|[?#])/i.test(frameUrl)) {
+        var fetchFn = (topWin && typeof topWin.fetch === 'function') ? topWin.fetch.bind(topWin) : (typeof fetch === 'function' ? fetch : null);
+        if (frameUrl && fetchFn) {
+          fetchFn(frameUrl, { credentials: 'include' })
+            .then(function (resp) { return resp.arrayBuffer(); })
+            .then(function (buf) {
+              var bytes = new Uint8Array(buf);
+              var isPdfMagic = bytes.length > 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+              if (isPdfMagic || isPdfDom) {
+                topWin.postMessage({
+                  __orbitPrintBridge: true,
+                  isPdf: true,
+                  pdfBase64: arrayBufferToBase64(buf),
+                  pdfUrl: /^https?:/i.test(frameUrl) ? frameUrl : '',
+                  baseUrl: bUrl
+                }, '*');
+              } else {
+                var txt = new TextDecoder('utf-8').decode(bytes);
+                topWin.postMessage({
+                  __orbitPrintBridge: true,
+                  isPdf: false,
+                  isIframe: true,
+                  html: txt,
+                  baseUrl: bUrl
+                }, '*');
+              }
+            })
+            .catch(function () {
+              topWin.postMessage({
+                __orbitPrintBridge: true,
+                isPdf: true,
+                pdfBase64: '',
+                pdfUrl: /^https?:/i.test(frameUrl) ? frameUrl : '',
+                baseUrl: bUrl
+              }, '*');
+            });
+          return;
+        } else if (/^https?:/i.test(frameUrl)) {
+          topWin.postMessage({
+            __orbitPrintBridge: true,
+            isPdf: true,
+            pdfBase64: '',
+            pdfUrl: frameUrl,
+            baseUrl: bUrl
+          }, '*');
+          return;
+        }
+      }
+
       var html = '';
-      var asFragment = Boolean(isIframe || window !== topWin);
+      var asFragment = Boolean(isIframe || win !== topWin);
       if (asFragment && doc && doc.documentElement) {
         html = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
       }
-      var bUrl = window.location.href;
-      if (!/^https?:/i.test(bUrl)) {
-        try { if (window.parent && /^https?:/i.test(window.parent.location.href)) bUrl = window.parent.location.href; } catch (e) {}
-      }
       topWin.postMessage({
         __orbitPrintBridge: true,
+        isPdf: false,
         isIframe: asFragment,
         html: html,
         baseUrl: bUrl
@@ -2417,13 +2532,13 @@ const WEBVIEW_PRINT_BRIDGE_MAIN_WORLD = `
 
       // 每次调用都强制刷新 win.print（防止 doc.open() 重置内部 DOMWindow 后回退为原生空函数）
       win.print = function () {
-        emitPrint(Boolean(isSubFrame || win !== topWin), win.document);
+        emitPrint(Boolean(isSubFrame || win !== topWin), win.document, win);
       };
       if (win.Window && win.Window.prototype && !win.Window.prototype.__orbitProtoPrintPatched) {
         win.Window.prototype.__orbitProtoPrintPatched = true;
         win.Window.prototype.print = function () {
           var w = (this && this.document) ? this : win;
-          emitPrint(Boolean(w !== topWin), w.document);
+          emitPrint(Boolean(w !== topWin), w.document, w);
         };
       }
 
@@ -2434,7 +2549,7 @@ const WEBVIEW_PRINT_BRIDGE_MAIN_WORLD = `
           var origExec = dp.execCommand;
           dp.execCommand = function (cmd) {
             if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
-              emitPrint(Boolean(this !== topWin.document), this);
+              emitPrint(Boolean(this !== topWin.document), this, this.defaultView || win);
               return true;
             }
             return origExec.apply(this, arguments);
@@ -2463,7 +2578,7 @@ const WEBVIEW_PRINT_BRIDGE_MAIN_WORLD = `
         var ownExec = doc.execCommand.bind(doc);
         doc.execCommand = function (cmd) {
           if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
-            emitPrint(Boolean(isSubFrame || doc !== topWin.document), doc);
+            emitPrint(Boolean(isSubFrame || doc !== topWin.document), doc, win);
             return true;
           }
           return ownExec.apply(doc, arguments);
@@ -2540,9 +2655,76 @@ ipcMain.on('webview:print-request', (event, payload) => {
   if (now - prev < 900) return;
   lastWebviewPrintAt.set(wc.id, now);
 
+  const isPdf = Boolean(payload && payload.isPdf);
+  const pdfBase64 = payload && typeof payload.pdfBase64 === 'string' ? payload.pdfBase64 : '';
+  const pdfUrl = payload && typeof payload.pdfUrl === 'string' ? payload.pdfUrl.trim() : '';
   const isIframe = Boolean(payload && payload.isIframe);
   const rawHtml = payload && typeof payload.html === 'string' ? payload.html : '';
   const rawBase = payload && typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '';
+
+  const hostWin = (wc.hostWebContents && BrowserWindow.fromWebContents(wc.hostWebContents)) || (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined);
+
+  // 1. PDF 打印分支（网页通过 blob: PDF 或后端 PDF iframe 触发打印）：用 Chromium 原生矢量 PDF 阅读器展示并提供一键打印/下载
+  if (isPdf && (pdfBase64 || /^https?:\/\//i.test(pdfUrl))) {
+    let tmpPdfFile = '';
+    if (pdfBase64 && pdfBase64.length <= 60 * 1024 * 1024) {
+      try {
+        const pdfBuf = Buffer.from(pdfBase64, 'base64');
+        if (pdfBuf.length > 5) {
+          tmpPdfFile = path.join(os.tmpdir(), `orbit-print-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pdf`);
+          fs.writeFileSync(tmpPdfFile, pdfBuf);
+        }
+      } catch {
+        tmpPdfFile = '';
+      }
+    }
+
+    if (tmpPdfFile || /^https?:\/\//i.test(pdfUrl)) {
+      // 使用持久化分区以 100% 保障 Chromium 内置 PDF Viewer 扩展正常渲染（若需走网络 URL 则沿用来源容器会话携带 Cookie）
+      const pdfSession = tmpPdfFile ? session.fromPartition('persist:vault-browser') : wc.session;
+      const pdfWin = new BrowserWindow({
+        parent: hostWin && !hostWin.isDestroyed() ? hostWin : undefined,
+        title: '打印预览 - ORBIT',
+        show: true,
+        width: 1040,
+        height: 820,
+        autoHideMenuBar: true,
+        backgroundColor: '#323639',
+        webPreferences: {
+          session: pdfSession,
+          contextIsolation: true,
+          sandbox: true,
+          nodeIntegration: false,
+          plugins: true
+        }
+      });
+
+      let pdfCleaned = false;
+      const cleanupPdf = () => {
+        if (pdfCleaned) return;
+        pdfCleaned = true;
+        clearTimeout(pdfGuard);
+        try { if (!pdfWin.isDestroyed()) pdfWin.close(); } catch {}
+        try { if (tmpPdfFile && fs.existsSync(tmpPdfFile)) fs.unlinkSync(tmpPdfFile); } catch {}
+      };
+      const pdfGuard = setTimeout(cleanupPdf, 600000);
+
+      pdfWin.webContents.on('before-input-event', (ev, input) => {
+        if (input.type === 'keyDown' && input.key === 'Escape') {
+          ev.preventDefault();
+          cleanupPdf();
+        }
+      });
+      pdfWin.on('closed', cleanupPdf);
+
+      if (tmpPdfFile) {
+        pdfWin.loadFile(tmpPdfFile).catch(cleanupPdf);
+      } else {
+        pdfWin.loadURL(pdfUrl).catch(cleanupPdf);
+      }
+      return;
+    }
+  }
 
   if (isIframe && rawHtml && rawHtml.length <= 15 * 1024 * 1024) {
     // 剥离打印 DOM 中冗余的 <script>，避免重复请求 404 脚本或触发副作用；补齐 <base> 保留相对 CSS/图片路径
@@ -2568,7 +2750,6 @@ ipcMain.on('webview:print-request', (event, payload) => {
       return;
     }
 
-    const hostWin = (wc.hostWebContents && BrowserWindow.fromWebContents(wc.hostWebContents)) || (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined);
     const printWin = new BrowserWindow({
       parent: hostWin && !hostWin.isDestroyed() ? hostWin : undefined,
       title: '打印预览 - ORBIT',

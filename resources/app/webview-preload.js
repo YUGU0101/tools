@@ -1590,12 +1590,15 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
 (function installWebviewPrintBridge() {
   if (typeof window === 'undefined' || typeof ipcRenderer === 'undefined' || !ipcRenderer) return;
 
-  // 接收顶层或任意嵌套子 iframe 发送的打印请求并转发至主进程
+  // 接收顶层或任意嵌套子 iframe 发送的打印请求（含 PDF 字节流与 HTML 片段）并转发至主进程
   window.addEventListener('message', (event) => {
     if (!event || !event.source) return;
     const data = event.data;
     if (!data || data.__orbitPrintBridge !== true) return;
     ipcRenderer.send('webview:print-request', {
+      isPdf: Boolean(data.isPdf),
+      pdfBase64: typeof data.pdfBase64 === 'string' ? data.pdfBase64 : '',
+      pdfUrl: typeof data.pdfUrl === 'string' ? data.pdfUrl : '',
       isIframe: Boolean(data.isIframe),
       html: typeof data.html === 'string' ? data.html : '',
       baseUrl: typeof data.baseUrl === 'string' ? data.baseUrl : window.location.href
@@ -1609,20 +1612,124 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
       var topWin = window;
       try { if (window.top && window.top.postMessage) topWin = window.top; } catch (e) {}
 
-      function emitPrint(isIframe, targetDoc) {
+      function arrayBufferToBase64(buf) {
+        var bytes = new Uint8Array(buf);
+        var chunks = [];
+        var chunkSize = 0x8000;
+        for (var i = 0; i < bytes.length; i += chunkSize) {
+          chunks.push(String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize)));
+        }
+        return btoa(chunks.join(''));
+      }
+
+      function resolveFrameSrc(targetWin, targetDoc, allowBlobFallback) {
+        var candidates = [];
+        try { if (targetWin && targetWin.location && targetWin.location.href) candidates.push(targetWin.location.href); } catch (e) {}
+        try { if (targetDoc && targetDoc.URL) candidates.push(targetDoc.URL); } catch (e) {}
+        try { if (targetWin && targetWin.frameElement && targetWin.frameElement.src) candidates.push(targetWin.frameElement.src); } catch (e) {}
+        try {
+          var list = document.querySelectorAll('iframe');
+          for (var i = 0; i < list.length; i++) {
+            if (list[i].contentWindow === targetWin || list[i].contentDocument === targetDoc) {
+              if (list[i].src) candidates.push(list[i].src);
+            }
+          }
+        } catch (e) {}
+        try {
+          var emb = targetDoc && targetDoc.querySelector && targetDoc.querySelector('embed[type="application/pdf"], object[type="application/pdf"]');
+          if (emb) {
+            var esrc = emb.getAttribute('original-url') || emb.src || emb.getAttribute('src') || emb.getAttribute('data') || '';
+            if (esrc) candidates.push(esrc);
+          }
+        } catch (e) {}
+        for (var k = 0; k < candidates.length; k++) {
+          var u = String(candidates[k] || '').trim();
+          if (u && !/^about:blank$/i.test(u) && !/^javascript:/i.test(u)) return u;
+        }
+        if (allowBlobFallback) {
+          try {
+            var allIf = (topWin && topWin.document ? topWin.document : document).querySelectorAll('iframe');
+            for (var m = allIf.length - 1; m >= 0; m--) {
+              var fs = String(allIf[m].src || '').trim();
+              if (/^(blob:|data:application\/pdf)/i.test(fs) || /\.pdf(?:$|[?#])/i.test(fs)) return fs;
+            }
+          } catch (e) {}
+        }
+        return '';
+      }
+
+      function emitPrint(isIframe, targetDoc, targetWin) {
         try {
           var doc = targetDoc || document;
+          var win = targetWin || (doc && doc.defaultView) || window;
+          var bUrl = window.location.href;
+          if (!/^https?:/i.test(bUrl)) {
+            try { if (topWin && /^https?:/i.test(topWin.location.href)) bUrl = topWin.location.href; } catch (e) {}
+          }
+
+          var isPdfDom = Boolean(
+            (doc && doc.contentType === 'application/pdf') ||
+            (doc && doc.querySelector && doc.querySelector('embed[type="application/pdf"], object[type="application/pdf"]'))
+          );
+          var frameUrl = resolveFrameSrc(win, doc, isPdfDom);
+
+          if (isPdfDom || /^(blob:|data:application\/pdf)/i.test(frameUrl) || /\.pdf(?:$|[?#])/i.test(frameUrl)) {
+            var fetchFn = (topWin && typeof topWin.fetch === 'function') ? topWin.fetch.bind(topWin) : (typeof fetch === 'function' ? fetch : null);
+            if (frameUrl && fetchFn) {
+              fetchFn(frameUrl, { credentials: 'include' })
+                .then(function (resp) { return resp.arrayBuffer(); })
+                .then(function (buf) {
+                  var bytes = new Uint8Array(buf);
+                  var isPdfMagic = bytes.length > 5 && bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46;
+                  if (isPdfMagic || isPdfDom) {
+                    topWin.postMessage({
+                      __orbitPrintBridge: true,
+                      isPdf: true,
+                      pdfBase64: arrayBufferToBase64(buf),
+                      pdfUrl: /^https?:/i.test(frameUrl) ? frameUrl : '',
+                      baseUrl: bUrl
+                    }, '*');
+                  } else {
+                    var txt = new TextDecoder('utf-8').decode(bytes);
+                    topWin.postMessage({
+                      __orbitPrintBridge: true,
+                      isPdf: false,
+                      isIframe: true,
+                      html: txt,
+                      baseUrl: bUrl
+                    }, '*');
+                  }
+                })
+                .catch(function () {
+                  topWin.postMessage({
+                    __orbitPrintBridge: true,
+                    isPdf: true,
+                    pdfBase64: '',
+                    pdfUrl: /^https?:/i.test(frameUrl) ? frameUrl : '',
+                    baseUrl: bUrl
+                  }, '*');
+                });
+              return;
+            } else if (/^https?:/i.test(frameUrl)) {
+              topWin.postMessage({
+                __orbitPrintBridge: true,
+                isPdf: true,
+                pdfBase64: '',
+                pdfUrl: frameUrl,
+                baseUrl: bUrl
+              }, '*');
+              return;
+            }
+          }
+
           var html = '';
-          var asFragment = Boolean(isIframe || window !== topWin);
+          var asFragment = Boolean(isIframe || win !== topWin);
           if (asFragment && doc && doc.documentElement) {
             html = '<!DOCTYPE html>' + doc.documentElement.outerHTML;
           }
-          var bUrl = window.location.href;
-          if (!/^https?:/i.test(bUrl)) {
-            try { if (window.parent && /^https?:/i.test(window.parent.location.href)) bUrl = window.parent.location.href; } catch (e) {}
-          }
           topWin.postMessage({
             __orbitPrintBridge: true,
+            isPdf: false,
             isIframe: asFragment,
             html: html,
             baseUrl: bUrl
@@ -1636,13 +1743,13 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
           var doc = win.document;
 
           win.print = function () {
-            emitPrint(Boolean(isSubFrame || win !== topWin), win.document);
+            emitPrint(Boolean(isSubFrame || win !== topWin), win.document, win);
           };
           if (win.Window && win.Window.prototype && !win.Window.prototype.__orbitProtoPrintPatched) {
             win.Window.prototype.__orbitProtoPrintPatched = true;
             win.Window.prototype.print = function () {
               var w = (this && this.document) ? this : win;
-              emitPrint(Boolean(w !== topWin), w.document);
+              emitPrint(Boolean(w !== topWin), w.document, w);
             };
           }
 
@@ -1653,7 +1760,7 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
               var origExec = dp.execCommand;
               dp.execCommand = function (cmd) {
                 if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
-                  emitPrint(Boolean(this !== topWin.document), this);
+                  emitPrint(Boolean(this !== topWin.document), this, this.defaultView || win);
                   return true;
                 }
                 return origExec.apply(this, arguments);
