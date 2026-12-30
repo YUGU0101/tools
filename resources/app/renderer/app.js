@@ -219,8 +219,13 @@ const els = {
   btnScreenshot: $('btn-screenshot'),
   screenshotPopover: $('screenshot-popover'),
   btnSsRegion: $('btn-ss-region'),
+  btnSsHideCapture: $('btn-ss-hide-capture'),
   btnSsVisible: $('btn-ss-visible'),
   btnSsFullpage: $('btn-ss-fullpage'),
+  btnSsOpenDir: $('btn-ss-open-dir'),
+  btnSsSettings: $('btn-ss-settings'),
+  ssMenuKbdRegion: $('ss-menu-kbd-region'),
+  ssMenuKbdLong: $('ss-menu-kbd-long'),
   btnDownloads: $('btn-downloads'),
   downloadsDot: $('downloads-dot'),
   downloadsPopover: $('downloads-popover'),
@@ -432,6 +437,11 @@ const els = {
   settingScreenshotShortcut: $('setting-screenshot-shortcut'),
   btnSsShortcutReset: $('btn-ss-shortcut-reset'),
   btnSsShortcutClear: $('btn-ss-shortcut-clear'),
+  ssShortcutStatus: $('ss-shortcut-status'),
+  settingScreenshotLongShortcut: $('setting-screenshot-long-shortcut'),
+  btnSsLongReset: $('btn-ss-long-reset'),
+  btnSsLongClear: $('btn-ss-long-clear'),
+  ssLongShortcutStatus: $('ss-long-shortcut-status'),
   settingScreenshotAction: $('setting-screenshot-action'),
   settingAdblockEnabled: $('setting-adblock-enabled'),
   settingHibernateMin: $('setting-hibernate-min'),
@@ -6665,8 +6675,14 @@ async function openSettingsModal(defaultTab = 'general') {
   if (els.settingPunchLead) els.settingPunchLead.value = String(settings.punchReminderLeadMin || 30);
   if (els.settingPunchUrl) els.settingPunchUrl.value = settings.punchReminderUrl || 'http://192.0.0.48:8018/Frame.aspx';
   if (els.settingMouseGestures) els.settingMouseGestures.checked = settings.mouseGesturesEnabled !== false;
-  if (els.settingScreenshotShortcut) els.settingScreenshotShortcut.value = settings.screenshotShortcut ?? 'Ctrl+Shift+S';
-  if (els.settingScreenshotAction) els.settingScreenshotAction.value = settings.screenshotDefaultAction || 'region';
+  if (els.settingScreenshotShortcut) els.settingScreenshotShortcut.value = settings.screenshotShortcut ?? 'Ctrl+Shift+X';
+  if (els.settingScreenshotLongShortcut) els.settingScreenshotLongShortcut.value = settings.screenshotLongShortcut ?? 'Ctrl+Shift+Q';
+  if (els.settingScreenshotAction) els.settingScreenshotAction.value = settings.screenshotDefaultAction || 'desktop';
+  if (api.syncScreenshotShortcuts) {
+    api.syncScreenshotShortcuts({}).then((res) => {
+      if (res && res.report) renderScreenshotShortcutReport(res.report);
+    }).catch(() => {});
+  }
   if (els.settingAdblockEnabled) els.settingAdblockEnabled.checked = state.adBlockConfig.enabled !== false;
   if (els.settingHibernateMin) els.settingHibernateMin.value = String(settings.hibernateIdleMin ?? 15);
   if (els.settingLockTimeout) els.settingLockTimeout.value = String(settings.vaultLockTimeoutMin ?? 15);
@@ -8226,11 +8242,22 @@ function openScreenshotInStudio(dataUrl, initialMode = 'select') {
   });
 }
 
+async function captureDesktopScreenshot(hideMainWindow = false) {
+  hideScreenshotPopover();
+  try {
+    const res = await api.captureDesktop({ hideMainWindow });
+    if (res && res.dataUrl) {
+      openScreenshotInStudio(res.dataUrl, 'select');
+    }
+  } catch (err) {
+    showToast(`桌面截图失败：${err.message}`, 'error');
+  }
+}
+
 async function captureRegionScreenshot() {
   const tab = getActiveTab();
   if (!tab || !tab.webview || !tab.url) {
-    showToast('请先打开一个网页再截图');
-    return;
+    return captureDesktopScreenshot(false);
   }
   hideScreenshotPopover();
   try {
@@ -8243,10 +8270,42 @@ async function captureRegionScreenshot() {
 }
 
 function triggerScreenshotByDefaultMode() {
-  const act = (state.settings && state.settings.screenshotDefaultAction) || 'region';
+  const act = (state.settings && state.settings.screenshotDefaultAction) || 'desktop';
   if (act === 'fullpage') return captureFullPageScreenshot();
   if (act === 'visible') return captureActiveTabScreenshot();
-  return captureRegionScreenshot();
+  if (act === 'region') return captureRegionScreenshot();
+  return captureDesktopScreenshot(false);
+}
+
+function updateScreenshotMenuLabels() {
+  if (els.ssMenuKbdRegion) {
+    els.ssMenuKbdRegion.textContent = state.settings?.screenshotShortcut ?? 'Ctrl+Shift+X';
+  }
+  if (els.ssMenuKbdLong) {
+    els.ssMenuKbdLong.textContent = state.settings?.screenshotLongShortcut ?? 'Ctrl+Shift+Q';
+  }
+}
+
+function renderScreenshotShortcutReport(report) {
+  if (!report) return;
+  const applyStatus = (el, item) => {
+    if (!el || !item) return;
+    if (!item.combo) {
+      el.classList.add('hidden');
+      el.textContent = '';
+      return;
+    }
+    el.classList.remove('hidden', 'is-ok', 'is-conflict');
+    if (item.conflict) {
+      el.classList.add('is-conflict');
+      el.textContent = `⚠️ 冲突：${item.reason}`;
+    } else {
+      el.classList.add('is-ok');
+      el.textContent = `✓ 已生效（无系统或内置快捷键冲突）`;
+    }
+  };
+  applyStatus(els.ssShortcutStatus, report.region);
+  applyStatus(els.ssLongShortcutStatus, report.long);
 }
 
 async function captureActiveTabScreenshot() {
@@ -8532,6 +8591,9 @@ function bindEvents() {
         break;
       case 'screenshot':
         triggerScreenshotByDefaultMode();
+        break;
+      case 'screenshot-fullpage':
+        captureFullPageScreenshot();
         break;
       case 'print':
         printActiveTab();
@@ -9697,14 +9759,37 @@ function bindEvents() {
     e.stopPropagation();
     const isHidden = els.screenshotPopover.classList.contains('hidden');
     closeAllPopovers();
-    if (isHidden) els.screenshotPopover.classList.remove('hidden');
+    if (isHidden) {
+      updateScreenshotMenuLabels();
+      els.screenshotPopover.classList.remove('hidden');
+    }
   });
-  els.btnSsRegion?.addEventListener('click', captureRegionScreenshot);
+  els.btnSsRegion?.addEventListener('click', () => captureDesktopScreenshot(false));
+  els.btnSsHideCapture?.addEventListener('click', () => captureDesktopScreenshot(true));
   els.btnSsVisible.addEventListener('click', () => {
     hideScreenshotPopover();
     captureActiveTabScreenshot();
   });
   els.btnSsFullpage.addEventListener('click', captureFullPageScreenshot);
+  els.btnSsOpenDir?.addEventListener('click', async () => {
+    hideScreenshotPopover();
+    if (api.openScreenshotsDir) await api.openScreenshotsDir();
+  });
+  els.btnSsSettings?.addEventListener('click', () => {
+    hideScreenshotPopover();
+    openSettingsModal();
+    setTimeout(() => {
+      document.querySelector('[data-settings-tab="browsing"]')?.click();
+      els.settingScreenshotShortcut?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 60);
+  });
+  if (api.onGlobalDesktopCapture) {
+    api.onGlobalDesktopCapture((payload) => {
+      if (payload && payload.dataUrl) {
+        openScreenshotInStudio(payload.dataUrl, 'select');
+      }
+    });
+  }
   els.btnDownloads.addEventListener('click', async (e) => {
     e.stopPropagation();
     const isHidden = els.downloadsPopover.classList.contains('hidden');
@@ -10821,48 +10906,65 @@ function bindEvents() {
       showToast(enabled ? '已开启网页鼠标手势' : '已关闭网页鼠标手势', 'success');
     });
   }
-  if (els.settingScreenshotShortcut) {
-    els.settingScreenshotShortcut.addEventListener('keydown', async (e) => {
+  const bindShortcutRecorder = (inputEl, fieldKey, defaultVal) => {
+    if (!inputEl) return;
+    inputEl.addEventListener('keydown', async (e) => {
       e.preventDefault();
       e.stopPropagation();
       const rawKey = String(e.key || '');
       if (['Control', 'Shift', 'Alt', 'Meta'].includes(rawKey)) return;
-      if (rawKey === 'Backspace' || rawKey === 'Delete') {
-        els.settingScreenshotShortcut.value = '';
-        state.settings = await api.updateSettings({ screenshotShortcut: '' });
-        showToast('已清空截图快捷键');
-        return;
+      let combo = '';
+      if (rawKey !== 'Backspace' && rawKey !== 'Delete') {
+        const parts = [];
+        if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
+        if (e.altKey) parts.push('Alt');
+        if (e.shiftKey) parts.push('Shift');
+        const keyLabel = rawKey.length === 1 ? rawKey.toUpperCase() : rawKey;
+        if (parts.length === 0 && !/^F\d{1,2}$/i.test(keyLabel)) {
+          showToast('请配合 Ctrl / Alt / Shift 组合键，或使用 F1~F12 功能键', 'info');
+          return;
+        }
+        parts.push(keyLabel);
+        combo = parts.join('+');
       }
-      const parts = [];
-      if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
-      if (e.altKey) parts.push('Alt');
-      if (e.shiftKey) parts.push('Shift');
-      const keyLabel = rawKey.length === 1 ? rawKey.toUpperCase() : rawKey;
-      if (parts.length === 0 && !/^F\d{1,2}$/i.test(keyLabel)) {
-        showToast('请配合 Ctrl / Alt / Shift 组合键，或使用 F1~F12 功能键', 'info');
-        return;
+      inputEl.value = combo;
+      if (api.syncScreenshotShortcuts) {
+        const res = await api.syncScreenshotShortcuts({ [fieldKey]: combo });
+        if (res && res.settings) state.settings = res.settings;
+        if (res && res.report) renderScreenshotShortcutReport(res.report);
+        const slot = fieldKey === 'screenshotLongShortcut' ? res?.report?.long : res?.report?.region;
+        if (slot && slot.conflict) {
+          showToast(`快捷键 ${combo} 冲突：${slot.reason}`, 'error');
+        } else {
+          updateScreenshotMenuLabels();
+          showToast(combo ? `快捷键已保存并生效：${combo}` : '已清空该快捷键', 'success');
+        }
       }
-      parts.push(keyLabel);
-      const combo = parts.join('+');
-      els.settingScreenshotShortcut.value = combo;
-      state.settings = await api.updateSettings({ screenshotShortcut: combo });
-      showToast(`截图快捷键已设为：${combo}`, 'success');
     });
-  }
-  els.btnSsShortcutReset?.addEventListener('click', async () => {
-    if (els.settingScreenshotShortcut) els.settingScreenshotShortcut.value = 'Ctrl+Shift+S';
-    state.settings = await api.updateSettings({ screenshotShortcut: 'Ctrl+Shift+S' });
-    showToast('截图快捷键已恢复默认：Ctrl+Shift+S', 'success');
-  });
-  els.btnSsShortcutClear?.addEventListener('click', async () => {
-    if (els.settingScreenshotShortcut) els.settingScreenshotShortcut.value = '';
-    state.settings = await api.updateSettings({ screenshotShortcut: '' });
-    showToast('已清空截图快捷键');
-  });
+  };
+  bindShortcutRecorder(els.settingScreenshotShortcut, 'screenshotShortcut', 'Ctrl+Shift+X');
+  bindShortcutRecorder(els.settingScreenshotLongShortcut, 'screenshotLongShortcut', 'Ctrl+Shift+Q');
+
+  const applyShortcutPreset = async (fieldKey, inputEl, val) => {
+    if (inputEl) inputEl.value = val;
+    if (api.syncScreenshotShortcuts) {
+      const res = await api.syncScreenshotShortcuts({ [fieldKey]: val });
+      if (res && res.settings) state.settings = res.settings;
+      if (res && res.report) renderScreenshotShortcutReport(res.report);
+      updateScreenshotMenuLabels();
+      const slot = fieldKey === 'screenshotLongShortcut' ? res?.report?.long : res?.report?.region;
+      if (slot && slot.conflict) showToast(`快捷键 ${val} 冲突：${slot.reason}`, 'error');
+      else showToast(val ? `快捷键已设为：${val}` : '已清空该快捷键', 'success');
+    }
+  };
+  els.btnSsShortcutReset?.addEventListener('click', () => applyShortcutPreset('screenshotShortcut', els.settingScreenshotShortcut, 'Ctrl+Shift+X'));
+  els.btnSsShortcutClear?.addEventListener('click', () => applyShortcutPreset('screenshotShortcut', els.settingScreenshotShortcut, ''));
+  els.btnSsLongReset?.addEventListener('click', () => applyShortcutPreset('screenshotLongShortcut', els.settingScreenshotLongShortcut, 'Ctrl+Shift+Q'));
+  els.btnSsLongClear?.addEventListener('click', () => applyShortcutPreset('screenshotLongShortcut', els.settingScreenshotLongShortcut, ''));
   els.settingScreenshotAction?.addEventListener('change', async () => {
-    const val = els.settingScreenshotAction.value || 'region';
+    const val = els.settingScreenshotAction.value || 'desktop';
     state.settings = await api.updateSettings({ screenshotDefaultAction: val });
-    showToast('已更新截图快捷键默认动作', 'success');
+    showToast('已更新截图快捷键触发模式', 'success');
   });
   els.settingLockTimeout.addEventListener('change', async () => {
     const mins = Number(els.settingLockTimeout.value);
@@ -11084,10 +11186,18 @@ function bindEvents() {
       openFindBar();
     } else if (
       document.activeElement !== els.settingScreenshotShortcut &&
-      matchesShortcutCombo(e, state.settings?.screenshotShortcut ?? 'Ctrl+Shift+S')
+      document.activeElement !== els.settingScreenshotLongShortcut &&
+      matchesShortcutCombo(e, state.settings?.screenshotShortcut ?? 'Ctrl+Shift+X')
     ) {
       e.preventDefault();
       triggerScreenshotByDefaultMode();
+    } else if (
+      document.activeElement !== els.settingScreenshotShortcut &&
+      document.activeElement !== els.settingScreenshotLongShortcut &&
+      matchesShortcutCombo(e, state.settings?.screenshotLongShortcut ?? 'Ctrl+Shift+Q')
+    ) {
+      e.preventDefault();
+      captureFullPageScreenshot();
     } else if (ctrl && !shift && !alt && (key === '=' || key === '+')) {
       e.preventDefault();
       adjustTabZoom(0.1);

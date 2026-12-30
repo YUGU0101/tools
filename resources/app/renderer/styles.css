@@ -13735,6 +13735,45 @@ input[type="radio"] {
   cursor: pointer;
 }
 
+.shortcut-status-line {
+  margin-top: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.shortcut-status-line.is-ok {
+  color: #10b981;
+}
+
+.shortcut-status-line.is-conflict {
+  color: #ef4444;
+}
+
+.screenshot-menu {
+  width: 280px !important;
+}
+
+.ss-menu-row {
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 10px !important;
+}
+
+.ss-menu-kbd {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  white-space: nowrap;
+}
+
+.ss-menu-sep {
+  height: 1px;
+  background: var(--hairline);
+  margin: 4px 6px;
+}
+
 /* ==================== 全局通用隐藏类（确保所有带 .hidden 的浮层/元素可靠隐藏） ==================== */
 .hidden {
   display: none !important;

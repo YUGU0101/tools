@@ -1,5 +1,5 @@
 const { validateFillTarget, webOrigin, isTrustedUi } = require('./src/security-boundaries');
-const { app, BrowserWindow, ipcMain, dialog, Menu, clipboard, session, shell, nativeImage, webContents, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Menu, clipboard, session, shell, nativeImage, webContents, powerMonitor, desktopCapturer, screen, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const tls = require('tls');
@@ -681,6 +681,11 @@ app.whenReady().then(() => {
   attachAdBlocker(mainSess);
   createWindow();
 
+  // 延迟 400ms 注册全局截图快捷键（支持浏览器之外截屏 + 实时冲突检测）
+  setTimeout(() => {
+    try { registerGlobalScreenshotShortcuts(); } catch {}
+  }, 400);
+
   // 延迟 1.2 秒后台静默预热固定容器会话，不阻塞首屏窗口弹出（同时保障容器内嵌 PDF 正常初始化）
   setTimeout(() => {
     for (const partName of [
@@ -777,9 +782,12 @@ function matchesCustomShortcut(input, comboStr) {
         const alt = input.alt;
         const key = (input.key || '').toLowerCase();
 
-        const ssShortcut = vaultStore && vaultStore.getSettings ? vaultStore.getSettings().screenshotShortcut : 'Ctrl+Shift+S';
+        const curSettings = vaultStore && vaultStore.getSettings ? vaultStore.getSettings() : {};
+        const ssShortcut = curSettings.screenshotShortcut !== undefined ? curSettings.screenshotShortcut : 'Ctrl+Shift+X';
+        const ssLongShortcut = curSettings.screenshotLongShortcut !== undefined ? curSettings.screenshotLongShortcut : 'Ctrl+Shift+Q';
         let action = null;
         if (ssShortcut && matchesCustomShortcut(input, ssShortcut)) action = 'screenshot';
+        else if (ssLongShortcut && matchesCustomShortcut(input, ssLongShortcut)) action = 'screenshot-fullpage';
         else if (alt && !ctrl && !shift && key === 'arrowleft') action = 'go-back';
         else if (alt && !ctrl && !shift && key === 'arrowright') action = 'go-forward';
         else if (ctrl && shift && !alt && key === 'tab') action = 'prev-tab';
@@ -980,6 +988,7 @@ function matchesCustomShortcut(input, comboStr) {
 
 app.on('before-quit', () => {
   isForceQuitting = true;
+  try { globalShortcut.unregisterAll(); } catch {}
   markSessionCleanExit(true);
   if (vaultStore) {
     vaultStore.flush();
@@ -1953,6 +1962,214 @@ handleTrusted('security:revoke-cert-trust', (_, host) => {
 });
 
 // ==================== 网页截图（可视区域 + CDP 整页长截图） & 页面打印 ====================
+const INTERNAL_SHORTCUT_MAP = {
+  'ctrl+t': '新建标签页',
+  'ctrl+w': '关闭当前标签页',
+  'ctrl+l': '聚焦地址栏',
+  'ctrl+r': '刷新当前页',
+  'ctrl+f': '页内查找',
+  'ctrl+k': '快捷指令中心',
+  'ctrl+h': '浏览历史',
+  'ctrl+b': '展开/收起书签栏',
+  'ctrl+p': '打印当前页',
+  'ctrl+\\': '左右分屏浏览',
+  'ctrl+shift+c': '复制 Markdown 链接',
+  'ctrl+shift+z': '极简沉浸模式',
+  'ctrl+shift+e': '网页元素橡皮擦',
+  'ctrl+shift+a': '侧边 AI 快捷抽屉',
+  'ctrl+shift+t': '恢复刚关闭的标签页',
+  'ctrl+shift+n': '新建隐私窗口',
+  'ctrl+shift+p': '打开/收起密码库',
+  'ctrl+alt+r': '沉浸式阅读模式'
+};
+
+function normalizeShortcutKey(comboStr) {
+  const raw = String(comboStr || '').trim();
+  if (!raw) return '';
+  const parts = raw.split('+').map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const mods = [];
+  if (parts.some((p) => ['ctrl', 'control', 'cmd', 'command', 'commandorcontrol'].includes(p))) mods.push('ctrl');
+  if (parts.includes('alt') || parts.includes('option')) mods.push('alt');
+  if (parts.includes('shift')) mods.push('shift');
+  const key = parts.find((p) => !['ctrl', 'control', 'cmd', 'command', 'commandorcontrol', 'alt', 'option', 'shift'].includes(p)) || '';
+  if (!key) return '';
+  return [...mods, key].join('+');
+}
+
+function toElectronAccelerator(comboStr) {
+  const norm = normalizeShortcutKey(comboStr);
+  if (!norm) return '';
+  const parts = norm.split('+');
+  const key = parts.pop();
+  const accelMods = parts.map((m) => (m === 'ctrl' ? 'CommandOrControl' : m === 'alt' ? 'Alt' : 'Shift'));
+  const keyMap = {
+    arrowup: 'Up',
+    arrowdown: 'Down',
+    arrowleft: 'Left',
+    arrowright: 'Right',
+    ' ': 'Space'
+  };
+  const finalKey = keyMap[key] || (key.length === 1 ? key.toUpperCase() : key.toUpperCase());
+  return [...accelMods, finalKey].join('+');
+}
+
+function getEffectiveScreenshotsDir() {
+  const dir = path.join(getEffectiveDownloadDir(), 'ORBIT截图');
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  return dir;
+}
+
+async function captureDesktopDisplay({ hideMainWindow = false, win = null } = {}) {
+  const targetWin = win && !win.isDestroyed() ? win : mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const wasVisible = Boolean(targetWin && targetWin.isVisible() && !targetWin.isMinimized());
+  if (hideMainWindow && targetWin && wasVisible) {
+    targetWin.hide();
+    await new Promise((r) => setTimeout(r, 240));
+  }
+  try {
+    const cursorPt = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(cursorPt) || screen.getPrimaryDisplay();
+    const sf = display.scaleFactor || 1;
+    const width = Math.max(320, Math.round(display.size.width * sf));
+    const height = Math.max(200, Math.round(display.size.height * sf));
+    const sources = await desktopCapturer.getSources({
+      types: ['screen'],
+      thumbnailSize: { width, height }
+    });
+    if (!sources || sources.length === 0) {
+      throw new Error('未能获取到桌面画面，请检查系统录屏权限');
+    }
+    const matched =
+      sources.find((s) => String(s.display_id) === String(display.id)) ||
+      sources[0];
+    const dataUrl = matched.thumbnail.toDataURL();
+    return { dataUrl, width, height };
+  } finally {
+    if (hideMainWindow && targetWin && !targetWin.isDestroyed()) {
+      targetWin.show();
+      targetWin.focus();
+    }
+  }
+}
+
+function registerGlobalScreenshotShortcuts(override = null) {
+  const settings = vaultStore && vaultStore.getSettings ? vaultStore.getSettings() : {};
+  const regionCombo = String(
+    override && override.screenshotShortcut !== undefined
+      ? override.screenshotShortcut
+      : settings.screenshotShortcut !== undefined
+      ? settings.screenshotShortcut
+      : 'Ctrl+Shift+X'
+  ).trim();
+  const longCombo = String(
+    override && override.screenshotLongShortcut !== undefined
+      ? override.screenshotLongShortcut
+      : settings.screenshotLongShortcut !== undefined
+      ? settings.screenshotLongShortcut
+      : 'Ctrl+Shift+Q'
+  ).trim();
+
+  try { globalShortcut.unregisterAll(); } catch {}
+
+  const report = {
+    region: { combo: regionCombo, ok: true, conflict: false, reason: '' },
+    long: { combo: longCombo, ok: true, conflict: false, reason: '' }
+  };
+
+  const normRegion = normalizeShortcutKey(regionCombo);
+  const normLong = normalizeShortcutKey(longCombo);
+  if (normRegion && normLong && normRegion === normLong) {
+    report.long = { combo: longCombo, ok: false, conflict: true, reason: '与桌面区域截图快捷键重复，请换一个组合键' };
+  }
+
+  const registerOne = (slot, combo, norm, onTrigger) => {
+    if (!combo || !norm) {
+      report[slot] = { combo: '', ok: true, conflict: false, reason: '' };
+      return;
+    }
+    if (report[slot].conflict) return;
+    if (INTERNAL_SHORTCUT_MAP[norm]) {
+      report[slot] = {
+        combo,
+        ok: false,
+        conflict: true,
+        reason: `与 ORBIT 内置快捷键「${INTERNAL_SHORTCUT_MAP[norm]}」冲突`
+      };
+      return;
+    }
+    const accel = toElectronAccelerator(combo);
+    if (!accel) {
+      report[slot] = { combo, ok: false, conflict: true, reason: '快捷键格式无效' };
+      return;
+    }
+    let registered = false;
+    try {
+      registered = globalShortcut.register(accel, onTrigger);
+    } catch {
+      registered = false;
+    }
+    if (!registered) {
+      report[slot] = {
+        combo,
+        ok: false,
+        conflict: true,
+        reason: '已被系统或其他软件（如微信 / QQ / 截图工具）占用，请更换'
+      };
+    } else {
+      report[slot] = { combo, ok: true, conflict: false, reason: '' };
+    }
+  };
+
+  registerOne('region', regionCombo, normRegion, async () => {
+    try {
+      const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+      if (!win) return;
+      const isFocused = win.isFocused();
+      // 浏览器在后台时先直接抓当前屏幕原样画面，再把浏览器前置弹出选区标注（可完美截任意软件！）
+      const shot = await captureDesktopDisplay({ hideMainWindow: false, win });
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+      win.webContents.send('screenshot:desktop-captured', { ...shot, fromBackground: !isFocused });
+    } catch {}
+  });
+
+  registerOne('long', longCombo, normLong, () => {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    if (!win) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+    win.webContents.send('browser:shortcut', 'screenshot-fullpage');
+  });
+
+  return report;
+}
+
+handleTrusted('browser:capture-desktop', async (e, options = {}) => {
+  const win = getSenderWindow(e);
+  return captureDesktopDisplay({ hideMainWindow: Boolean(options && options.hideMainWindow), win });
+});
+
+handleTrusted('settings:sync-screenshot-shortcuts', (_, partial = {}) => {
+  const report = registerGlobalScreenshotShortcuts(partial);
+  const toSave = {};
+  if (partial.screenshotShortcut !== undefined && !report.region.conflict) {
+    toSave.screenshotShortcut = report.region.combo;
+  }
+  if (partial.screenshotLongShortcut !== undefined && !report.long.conflict) {
+    toSave.screenshotLongShortcut = report.long.combo;
+  }
+  const settings = Object.keys(toSave).length > 0 ? vaultStore.updateSettings(toSave) : vaultStore.getSettings();
+  return { settings, report };
+});
+
+handleTrusted('file:open-screenshots-dir', async () => {
+  const dir = getEffectiveScreenshotsDir();
+  await shell.openPath(dir);
+  return { ok: true, dir };
+});
+
 handleTrusted('browser:capture-webview', async (_, wcId) => {
   const wc = webContents.fromId(wcId);
   if (!wc || wc.isDestroyed()) {
@@ -2015,9 +2232,10 @@ handleTrusted('clipboard:write-image-dataurl', (_, dataUrl) => {
 
 handleTrusted('file:save-dataurl-png', async (e, { dataUrl, defaultName }) => {
   const win = getSenderWindow(e);
+  const shotsDir = getEffectiveScreenshotsDir();
   const { canceled, filePath } = await dialog.showSaveDialog(win, {
     title: '保存图片',
-    defaultPath: defaultName || `ORBIT截图-${Date.now()}.png`,
+    defaultPath: path.join(shotsDir, defaultName || `ORBIT截图-${Date.now()}.png`),
     filters: [{ name: 'PNG 图片', extensions: ['png'] }]
   });
   if (canceled || !filePath) return { canceled: true };

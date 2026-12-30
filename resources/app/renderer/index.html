@@ -353,14 +353,27 @@
             <svg viewBox="0 0 20 20" fill="none"><rect x="3" y="5.5" width="14" height="10.5" rx="2.5" stroke="currentColor" stroke-width="1.5"/><path d="M7.2 5.5L8.4 3.8H11.6L12.8 5.5" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="10" cy="10.7" r="2.6" stroke="currentColor" stroke-width="1.45"/></svg>
           </button>
           <div id="screenshot-popover" class="popover screenshot-menu glass-panel hidden">
-            <button id="btn-ss-region" class="ss-menu-item">
-              <span class="ss-menu-title">✂️ 区域框选截图（支持标注/马赛克）</span>
+            <button id="btn-ss-region" class="ss-menu-item ss-menu-row">
+              <span class="ss-menu-title">✂️ 桌面区域截图</span>
+              <span id="ss-menu-kbd-region" class="ss-menu-kbd">Ctrl+Shift+X</span>
             </button>
-            <button id="btn-ss-visible" class="ss-menu-item">
-              <span class="ss-menu-title">📷 可视区域截图</span>
+            <button id="btn-ss-hide-capture" class="ss-menu-item ss-menu-row">
+              <span class="ss-menu-title">🙈 隐藏浏览器窗口截图</span>
+              <span class="ss-menu-kbd">截桌面</span>
             </button>
-            <button id="btn-ss-fullpage" class="ss-menu-item">
-              <span class="ss-menu-title">📜 整页长截图</span>
+            <button id="btn-ss-visible" class="ss-menu-item ss-menu-row">
+              <span class="ss-menu-title">📷 网页可视区域截图</span>
+            </button>
+            <button id="btn-ss-fullpage" class="ss-menu-item ss-menu-row">
+              <span class="ss-menu-title">📜 滚动长页面截图</span>
+              <span id="ss-menu-kbd-long" class="ss-menu-kbd">Ctrl+Shift+Q</span>
+            </button>
+            <div class="ss-menu-sep"></div>
+            <button id="btn-ss-open-dir" class="ss-menu-item ss-menu-row">
+              <span class="ss-menu-title">📁 打开截图文件夹</span>
+            </button>
+            <button id="btn-ss-settings" class="ss-menu-item ss-menu-row">
+              <span class="ss-menu-title">⚙ 截图快捷键设置</span>
             </button>
           </div>
         </div>
@@ -1509,19 +1522,30 @@
                 </label>
               </div>
               <div class="form-group">
-                <label for="setting-screenshot-shortcut">截图快捷键（点击输入框后直接按下组合键录制）</label>
+                <label for="setting-screenshot-shortcut">桌面区域截图快捷键（全局生效，可截浏览器外 · 点击后直接按键录制）</label>
                 <div class="shortcut-recorder-row">
                   <input id="setting-screenshot-shortcut" class="shortcut-recorder-input" type="text" readonly placeholder="未设置（点击录制）" />
                   <button type="button" id="btn-ss-shortcut-reset" class="btn-ghost-sm">恢复默认</button>
                   <button type="button" id="btn-ss-shortcut-clear" class="btn-ghost-sm">清空</button>
                 </div>
+                <div id="ss-shortcut-status" class="shortcut-status-line hidden"></div>
               </div>
               <div class="form-group">
-                <label for="setting-screenshot-action">按下截图快捷键时的默认动作</label>
+                <label for="setting-screenshot-long-shortcut">滚动长页面截图快捷键（点击后直接按键录制）</label>
+                <div class="shortcut-recorder-row">
+                  <input id="setting-screenshot-long-shortcut" class="shortcut-recorder-input" type="text" readonly placeholder="未设置（点击录制）" />
+                  <button type="button" id="btn-ss-long-reset" class="btn-ghost-sm">恢复默认</button>
+                  <button type="button" id="btn-ss-long-clear" class="btn-ghost-sm">清空</button>
+                </div>
+                <div id="ss-long-shortcut-status" class="shortcut-status-line hidden"></div>
+              </div>
+              <div class="form-group">
+                <label for="setting-screenshot-action">全局快捷键触发模式</label>
                 <select id="setting-screenshot-action">
-                  <option value="region">区域框选截图（带标注与马赛克 · 推荐）</option>
-                  <option value="visible">可视区域截图</option>
-                  <option value="fullpage">整页长截图</option>
+                  <option value="desktop">全桌面区域截图（可截浏览器外 · 推荐）</option>
+                  <option value="region">仅当前网页区域截图</option>
+                  <option value="visible">当前网页可视区截图</option>
+                  <option value="fullpage">当前网页滚动长截图</option>
                 </select>
               </div>
               <div class="form-group">

@@ -153,7 +153,15 @@ contextBridge.exposeInMainWorld('vaultAPI', {
   listTrustedCerts: () => ipcRenderer.invoke('security:list-trusted-certs'),
   revokeCertTrust: (host) => ipcRenderer.invoke('security:revoke-cert-trust', host),
 
-  // 截图（可视区域 + 整页长截图）、打印与图片查看器
+  // 截图（全桌面区域 + 隐藏窗口 + 可视区 + 整页长截图）、打印与图片查看器
+  captureDesktop: (options) => ipcRenderer.invoke('browser:capture-desktop', options),
+  syncScreenshotShortcuts: (partial) => ipcRenderer.invoke('settings:sync-screenshot-shortcuts', partial),
+  openScreenshotsDir: () => ipcRenderer.invoke('file:open-screenshots-dir'),
+  onGlobalDesktopCapture: (cb) => {
+    const handler = (_, payload) => cb(payload);
+    ipcRenderer.on('screenshot:desktop-captured', handler);
+    return () => ipcRenderer.removeListener('screenshot:desktop-captured', handler);
+  },
   captureWebview: (wcId) => ipcRenderer.invoke('browser:capture-webview', wcId),
   captureFullPage: (wcId) => ipcRenderer.invoke('browser:capture-fullpage', wcId),
   printWebview: (wcId) => ipcRenderer.invoke('browser:print-webview', wcId),
