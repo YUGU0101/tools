@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>ORBIT 桌面截图</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: #000;
+      user-select: none;
+      font-family: "Microsoft YaHei UI", system-ui, -apple-system, sans-serif;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      cursor: crosshair;
+      overflow: hidden;
+    }
+    .ss-canvas {
+      position: absolute;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      display: block;
+    }
+    #draw-canvas {
+      pointer-events: none;
+      z-index: 2;
+    }
+    #dim-mask {
+      position: absolute;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.42);
+      pointer-events: none;
+      z-index: 3;
+    }
+    #sel-box {
+      position: absolute;
+      border: 2px solid #d4af5f;
+      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+      pointer-events: none;
+      z-index: 4;
+    }
+    .hidden { display: none !important; }
+    #size-badge {
+      position: absolute;
+      top: -26px;
+      left: 0;
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: rgba(15, 18, 26, 0.92);
+      color: #f8fafc;
+      font-size: 11px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    #hint-bar {
+      position: fixed;
+      top: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 7px 16px;
+      border-radius: 999px;
+      background: rgba(16, 19, 28, 0.92);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      color: #f1f5f9;
+      font-size: 12.5px;
+      font-weight: 500;
+      z-index: 10;
+      pointer-events: none;
+    }
+    #text-input {
+      position: absolute;
+      z-index: 9;
+      min-width: 140px;
+      padding: 4px 8px;
+      border-radius: 6px;
+      border: 1.5px dashed #d4af5f;
+      background: rgba(12, 14, 20, 0.84);
+      color: #ef4444;
+      font-size: 15px;
+      font-weight: 700;
+      outline: none;
+    }
+    #toolbar {
+      position: fixed;
+      z-index: 12;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 6px 9px;
+      border-radius: 12px;
+      background: rgba(16, 19, 28, 0.95);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+      white-space: nowrap;
+      cursor: default;
+    }
+    .ss-tb-btn {
+      height: 28px;
+      padding: 0 9px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: #e2e8f0;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .ss-tb-btn:hover { background: rgba(255, 255, 255, 0.12); }
+    .ss-tb-btn.active {
+      background: rgba(212, 175, 95, 0.24);
+      border-color: rgba(212, 175, 95, 0.6);
+      color: #f6d58e;
+    }
+    .ss-tb-btn.is-primary { background: #d4af5f; color: #14161d; }
+    .ss-tb-btn.is-primary:hover { background: #e2c176; }
+    .ss-tb-btn.is-close:hover { background: rgba(239, 68, 68, 0.22); color: #f87171; }
+    .ss-tb-sep { width: 1px; height: 16px; background: rgba(255, 255, 255, 0.16); margin: 0 2px; }
+    .ss-color-row { display: flex; align-items: center; gap: 5px; padding: 0 2px; }
+    .ss-color-dot {
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 2px solid transparent;
+      cursor: pointer;
+      padding: 0;
+    }
+    .ss-color-dot.active {
+      border-color: #fff;
+      box-shadow: 0 0 0 1.5px #d4af5f;
+      transform: scale(1.15);
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="base-canvas" class="ss-canvas"></canvas>
+    <canvas id="draw-canvas" class="ss-canvas"></canvas>
+    <div id="dim-mask"></div>
+    <div id="sel-box" class="hidden">
+      <div id="size-badge">0 × 0</div>
+    </div>
+    <div id="hint-bar">拖动鼠标框选全屏任意区域（支持浏览器外） · 双击或按 Enter 复制 · 右键/Esc 取消</div>
+    <input id="text-input" class="hidden" type="text" placeholder="输入标注文字，回车确认" />
+    <div id="toolbar" class="hidden">
+      <button type="button" class="ss-tb-btn active" data-tool="rect">▭ 矩形</button>
+      <button type="button" class="ss-tb-btn" data-tool="arrow">↗ 箭头</button>
+      <button type="button" class="ss-tb-btn" data-tool="pen">✎ 画笔</button>
+      <button type="button" class="ss-tb-btn" data-tool="mosaic">▦ 马赛克</button>
+      <button type="button" class="ss-tb-btn" data-tool="text">T 文字</button>
+      <span class="ss-tb-sep"></span>
+      <div class="ss-color-row">
+        <button type="button" class="ss-color-dot active" data-color="#ef4444" style="background:#ef4444;"></button>
+        <button type="button" class="ss-color-dot" data-color="#f59e0b" style="background:#f59e0b;"></button>
+        <button type="button" class="ss-color-dot" data-color="#10b981" style="background:#10b981;"></button>
+        <button type="button" class="ss-color-dot" data-color="#3b82f6" style="background:#3b82f6;"></button>
+        <button type="button" class="ss-color-dot" data-color="#ffffff" style="background:#ffffff;"></button>
+      </div>
+      <span class="ss-tb-sep"></span>
+      <button type="button" class="ss-tb-btn" data-act="undo">↩ 撤销</button>
+      <button type="button" class="ss-tb-btn" data-act="reselect">✂ 重选</button>
+      <button type="button" class="ss-tb-btn" data-act="save">💾 保存</button>
+      <button type="button" class="ss-tb-btn is-primary" data-act="copy">✓ 复制完成</button>
+      <button type="button" class="ss-tb-btn is-close" data-act="close">✕</button>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const api = window.screenshotOverlayApi;
+      const stage = document.getElementById('stage');
+      const baseCanvas = document.getElementById('base-canvas');
+      const drawCanvas = document.getElementById('draw-canvas');
+      const dimMask = document.getElementById('dim-mask');
+      const selBox = document.getElementById('sel-box');
+      const sizeBadge = document.getElementById('size-badge');
+      const hintBar = document.getElementById('hint-bar');
+      const toolbar = document.getElementById('toolbar');
+      const textInput = document.getElementById('text-input');
+
+      let baseImg = null;
+      let fullSrcCanvas = null;
+      let dispW = window.innerWidth;
+      let dispH = window.innerHeight;
+      let tool = 'rect';
+      let color = '#ef4444';
+      const lineWidth = 3;
+      let actions = [];
+      let activeDraft = null;
+      let sel = null;
+      let dragState = null;
+
+      function drawArrow(ctx, x1, y1, x2, y2, w, col) {
+        const headLen = Math.max(12, w * 4.2);
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        ctx.save();
+        ctx.strokeStyle = col;
+        ctx.fillStyle = col;
+        ctx.lineWidth = w;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2 - headLen * 0.65 * Math.cos(angle), y2 - headLen * 0.65 * Math.sin(angle));
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.moveTo(x2, y2);
+        ctx.lineTo(x2 - headLen * Math.cos(angle - Math.PI / 6), y2 - headLen * Math.sin(angle - Math.PI / 6));
+        ctx.lineTo(x2 - headLen * Math.cos(angle + Math.PI / 6), y2 - headLen * Math.sin(angle + Math.PI / 6));
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      }
+
+      function applyMosaicStroke(ctx, srcCanvas, points, brushSize) {
+        const block = Math.max(8, Math.round(brushSize * 2.2));
+        const sw = srcCanvas.width;
+        const sh = srcCanvas.height;
+        const srcCtx = srcCanvas.getContext('2d', { willReadFrequently: true });
+        const painted = new Set();
+        for (const pt of points) {
+          const r = Math.max(block, brushSize * 3.2);
+          const minBx = Math.max(0, Math.floor((pt.x - r) / block));
+          const maxBx = Math.min(Math.floor((sw - 1) / block), Math.floor((pt.x + r) / block));
+          const minBy = Math.max(0, Math.floor((pt.y - r) / block));
+          const maxBy = Math.min(Math.floor((sh - 1) / block), Math.floor((pt.y + r) / block));
+          for (let by = minBy; by <= maxBy; by++) {
+            for (let bx = minBx; bx <= maxBx; bx++) {
+              const k = `${bx},${by}`;
+              if (painted.has(k)) continue;
+              painted.add(k);
+              const px = bx * block;
+              const py = by * block;
+              const bw = Math.min(block, sw - px);
+              const bh = Math.min(block, sh - py);
+              const d = srcCtx.getImageData(Math.min(sw - 1, px + Math.floor(bw / 2)), Math.min(sh - 1, py + Math.floor(bh / 2)), 1, 1).data;
+              ctx.fillStyle = `rgb(${d[0]},${d[1]},${d[2]})`;
+              ctx.fillRect(px, py, bw, bh);
+            }
+          }
+        }
+      }
+
+      function renderAction(ctx, act, srcCanvas, sx, sy) {
+        const lw = (act.lineWidth || 3) * ((sx + sy) / 2);
+        ctx.save();
+        if (act.type === 'rect') {
+          ctx.strokeStyle = act.color;
+          ctx.lineWidth = lw;
+          ctx.lineJoin = 'round';
+          ctx.strokeRect(act.x * sx, act.y * sy, act.w * sx, act.h * sy);
+        } else if (act.type === 'arrow') {
+          drawArrow(ctx, act.x1 * sx, act.y1 * sy, act.x2 * sx, act.y2 * sy, lw, act.color);
+        } else if (act.type === 'pen' && act.points.length > 1) {
+          ctx.strokeStyle = act.color;
+          ctx.lineWidth = lw;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
+          ctx.beginPath();
+          ctx.moveTo(act.points[0].x * sx, act.points[0].y * sy);
+          for (let i = 1; i < act.points.length; i++) ctx.lineTo(act.points[i].x * sx, act.points[i].y * sy);
+          ctx.stroke();
+        } else if (act.type === 'mosaic') {
+          applyMosaicStroke(ctx, srcCanvas, act.points.map((p) => ({ x: p.x * sx, y: p.y * sy })), lw);
+        } else if (act.type === 'text' && act.text) {
+          const fs = Math.round(16 * ((sx + sy) / 2));
+          ctx.font = `700 ${fs}px "Microsoft YaHei UI", system-ui, sans-serif`;
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = 'rgba(0,0,0,0.45)';
+          ctx.fillText(act.text, act.x * sx + 1.5, act.y * sy + 1.5);
+          ctx.fillStyle = act.color;
+          ctx.fillText(act.text, act.x * sx, act.y * sy);
+        }
+        ctx.restore();
+      }
+
+      const drawCtx = drawCanvas.getContext('2d');
+      function redraw() {
+        drawCtx.clearRect(0, 0, dispW, dispH);
+        for (const a of actions) renderAction(drawCtx, a, baseCanvas, 1, 1);
+        if (activeDraft) renderAction(drawCtx, activeDraft, baseCanvas, 1, 1);
+      }
+
+      function updateSelUI() {
+        if (!sel || sel.w < 4 || sel.h < 4) {
+          selBox.classList.add('hidden');
+          dimMask.style.clipPath = '';
+          toolbar.classList.add('hidden');
+          return;
+        }
+        selBox.classList.remove('hidden');
+        selBox.style.left = `${sel.x}px`;
+        selBox.style.top = `${sel.y}px`;
+        selBox.style.width = `${sel.w}px`;
+        selBox.style.height = `${sel.h}px`;
+        const realW = baseImg ? Math.max(1, Math.round((sel.w / dispW) * baseImg.width)) : Math.round(sel.w);
+        const realH = baseImg ? Math.max(1, Math.round((sel.h / dispH) * baseImg.height)) : Math.round(sel.h);
+        sizeBadge.textContent = `${realW} × ${realH}`;
+        sizeBadge.style.top = sel.y < 30 ? '4px' : '-26px';
+
+        const x1 = sel.x, y1 = sel.y, x2 = sel.x + sel.w, y2 = sel.y + sel.h;
+        dimMask.style.clipPath = `polygon(0 0, 100% 0, 100% 100%, 0 100%, 0 0, ${x1}px ${y1}px, ${x1}px ${y2}px, ${x2}px ${y2}px, ${x2}px ${y1}px, ${x1}px ${y1}px)`;
+
+        toolbar.classList.remove('hidden');
+        const tbW = toolbar.offsetWidth || 620;
+        const tbLeft = Math.max(8, Math.min(dispW - tbW - 8, sel.x + sel.w - tbW));
+        const belowY = sel.y + sel.h + 10;
+        const tbTop = belowY + 46 <= dispH ? belowY : Math.max(8, sel.y - 46);
+        toolbar.style.left = `${Math.round(tbLeft)}px`;
+        toolbar.style.top = `${Math.round(tbTop)}px`;
+      }
+
+      function exportResult() {
+        const box = sel && sel.w >= 4 && sel.h >= 4 ? sel : { x: 0, y: 0, w: dispW, h: dispH };
+        const sx = baseImg.width / dispW;
+        const sy = baseImg.height / dispH;
+        const out = document.createElement('canvas');
+        out.width = baseImg.width;
+        out.height = baseImg.height;
+        const octx = out.getContext('2d');
+        octx.drawImage(baseImg, 0, 0);
+        for (const a of actions) renderAction(octx, a, fullSrcCanvas, sx, sy);
+
+        const cx = Math.max(0, Math.round(box.x * sx));
+        const cy = Math.max(0, Math.round(box.y * sy));
+        const cw = Math.max(1, Math.min(baseImg.width - cx, Math.round(box.w * sx)));
+        const ch = Math.max(1, Math.min(baseImg.height - cy, Math.round(box.h * sy)));
+        const crop = document.createElement('canvas');
+        crop.width = cw;
+        crop.height = ch;
+        crop.getContext('2d').drawImage(out, cx, cy, cw, ch, 0, 0, cw, ch);
+        return { dataUrl: crop.toDataURL('image/png'), width: cw, height: ch };
+      }
+
+      function commitText() {
+        if (textInput.classList.contains('hidden')) return;
+        const txt = textInput.value.trim();
+        const tx = Number(textInput.dataset.x || 0);
+        const ty = Number(textInput.dataset.y || 0);
+        textInput.value = '';
+        textInput.classList.add('hidden');
+        if (txt) {
+          actions.push({ type: 'text', x: tx, y: ty, text: txt, color, lineWidth });
+          redraw();
+        }
+      }
+
+      textInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); commitText(); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); textInput.value = ''; textInput.classList.add('hidden'); }
+      });
+      textInput.addEventListener('blur', commitText);
+
+      stage.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        api.close();
+      });
+
+      stage.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || e.target.closest('#toolbar') || e.target === textInput) return;
+        commitText();
+        const pt = { x: e.clientX, y: e.clientY };
+        if (!sel) {
+          dragState = { kind: 'select', x0: pt.x, y0: pt.y };
+          sel = { x: pt.x, y: pt.y, w: 0, h: 0 };
+          hintBar.classList.add('hidden');
+          return;
+        }
+        if (pt.x >= sel.x && pt.x <= sel.x + sel.w && pt.y >= sel.y && pt.y <= sel.y + sel.h) {
+          if (tool === 'text') {
+            textInput.style.left = `${Math.round(pt.x)}px`;
+            textInput.style.top = `${Math.round(pt.y)}px`;
+            textInput.style.color = color;
+            textInput.dataset.x = String(pt.x);
+            textInput.dataset.y = String(pt.y);
+            textInput.classList.remove('hidden');
+            setTimeout(() => textInput.focus(), 10);
+            return;
+          }
+          if (tool === 'rect') activeDraft = { type: 'rect', x: pt.x, y: pt.y, w: 0, h: 0, color, lineWidth };
+          else if (tool === 'arrow') activeDraft = { type: 'arrow', x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y, color, lineWidth };
+          else if (tool === 'pen' || tool === 'mosaic') activeDraft = { type: tool, points: [pt], color, lineWidth };
+          dragState = { kind: 'draw', x0: pt.x, y0: pt.y };
+        } else {
+          actions = [];
+          redraw();
+          dragState = { kind: 'select', x0: pt.x, y0: pt.y };
+          sel = { x: pt.x, y: pt.y, w: 0, h: 0 };
+        }
+      });
+
+      window.addEventListener('mousemove', (e) => {
+        if (!dragState) return;
+        const pt = { x: Math.max(0, Math.min(dispW, e.clientX)), y: Math.max(0, Math.min(dispH, e.clientY)) };
+        if (dragState.kind === 'select') {
+          sel = { x: Math.min(dragState.x0, pt.x), y: Math.min(dragState.y0, pt.y), w: Math.abs(pt.x - dragState.x0), h: Math.abs(pt.y - dragState.y0) };
+          updateSelUI();
+        } else if (dragState.kind === 'draw' && activeDraft) {
+          if (activeDraft.type === 'rect') {
+            activeDraft.x = Math.min(dragState.x0, pt.x);
+            activeDraft.y = Math.min(dragState.y0, pt.y);
+            activeDraft.w = Math.abs(pt.x - dragState.x0);
+            activeDraft.h = Math.abs(pt.y - dragState.y0);
+          } else if (activeDraft.type === 'arrow') {
+            activeDraft.x2 = pt.x; activeDraft.y2 = pt.y;
+          } else {
+            activeDraft.points.push(pt);
+          }
+          redraw();
+        }
+      });
+
+      window.addEventListener('mouseup', () => {
+        if (!dragState) return;
+        if (dragState.kind === 'select') {
+          if (!sel || sel.w < 10 || sel.h < 10) sel = null;
+          updateSelUI();
+        } else if (dragState.kind === 'draw' && activeDraft) {
+          const ok =
+            (activeDraft.type === 'rect' && (activeDraft.w > 3 || activeDraft.h > 3)) ||
+            (activeDraft.type === 'arrow' && Math.hypot(activeDraft.x2 - activeDraft.x1, activeDraft.y2 - activeDraft.y1) > 4) ||
+            ((activeDraft.type === 'pen' || activeDraft.type === 'mosaic') && activeDraft.points.length > 1);
+          if (ok) actions.push(activeDraft);
+          activeDraft = null;
+          redraw();
+        }
+        dragState = null;
+      });
+
+      stage.addEventListener('dblclick', () => {
+        if (!sel || sel.w < 10 || sel.h < 10) return;
+        commitText();
+        api.copyAndClose(exportResult());
+      });
+
+      toolbar.querySelectorAll('[data-tool]').forEach((b) => {
+        b.addEventListener('click', () => {
+          tool = b.dataset.tool;
+          toolbar.querySelectorAll('[data-tool]').forEach((x) => x.classList.toggle('active', x === b));
+        });
+      });
+
+      toolbar.querySelectorAll('[data-color]').forEach((d) => {
+        d.addEventListener('click', () => {
+          color = d.dataset.color;
+          toolbar.querySelectorAll('[data-color]').forEach((x) => x.classList.toggle('active', x === d));
+        });
+      });
+
+      toolbar.querySelectorAll('[data-act]').forEach((b) => {
+        b.addEventListener('click', () => {
+          const act = b.dataset.act;
+          if (act === 'undo') { actions.pop(); redraw(); }
+          else if (act === 'reselect') { actions = []; redraw(); sel = null; updateSelUI(); hintBar.classList.remove('hidden'); }
+          else if (act === 'copy') { commitText(); api.copyAndClose(exportResult()); }
+          else if (act === 'save') { commitText(); api.saveAndClose(exportResult()); }
+          else if (act === 'close') api.close();
+        });
+      });
+
+      window.addEventListener('keydown', (e) => {
+        if (document.activeElement === textInput) return;
+        if (e.key === 'Escape') { e.preventDefault(); api.close(); }
+        else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); actions.pop(); redraw(); }
+        else if (e.key === 'Enter' && sel && sel.w >= 10 && sel.h >= 10) { e.preventDefault(); commitText(); api.copyAndClose(exportResult()); }
+      });
+
+      api.onInit(({ dataUrl }) => {
+        dispW = window.innerWidth;
+        dispH = window.innerHeight;
+        baseCanvas.width = dispW;
+        baseCanvas.height = dispH;
+        drawCanvas.width = dispW;
+        drawCanvas.height = dispH;
+        const img = new Image();
+        img.onload = () => {
+          baseImg = img;
+          baseCanvas.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0, dispW, dispH);
+          fullSrcCanvas = document.createElement('canvas');
+          fullSrcCanvas.width = img.width;
+          fullSrcCanvas.height = img.height;
+          fullSrcCanvas.getContext('2d', { willReadFrequently: true }).drawImage(img, 0, 0);
+        };
+        img.src = dataUrl;
+      });
+    })();
+  </script>
+</body>
+</html>

@@ -2019,6 +2019,9 @@ function getEffectiveScreenshotsDir() {
   return dir;
 }
 
+let screenshotOverlayWin = null;
+let screenshotOverlayRestoreMain = false;
+
 async function captureDesktopDisplay({ hideMainWindow = false, win = null } = {}) {
   const targetWin = win && !win.isDestroyed() ? win : mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
   const wasVisible = Boolean(targetWin && targetWin.isVisible() && !targetWin.isMinimized());
@@ -2026,31 +2029,122 @@ async function captureDesktopDisplay({ hideMainWindow = false, win = null } = {}
     targetWin.hide();
     await new Promise((r) => setTimeout(r, 240));
   }
-  try {
-    const cursorPt = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(cursorPt) || screen.getPrimaryDisplay();
-    const sf = display.scaleFactor || 1;
-    const width = Math.max(320, Math.round(display.size.width * sf));
-    const height = Math.max(200, Math.round(display.size.height * sf));
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width, height }
-    });
-    if (!sources || sources.length === 0) {
-      throw new Error('未能获取到桌面画面，请检查系统录屏权限');
-    }
-    const matched =
-      sources.find((s) => String(s.display_id) === String(display.id)) ||
-      sources[0];
-    const dataUrl = matched.thumbnail.toDataURL();
-    return { dataUrl, width, height };
-  } finally {
+  const cursorPt = screen.getCursorScreenPoint();
+  const display = screen.getDisplayNearestPoint(cursorPt) || screen.getPrimaryDisplay();
+  const sf = display.scaleFactor || 1;
+  const width = Math.max(320, Math.round(display.size.width * sf));
+  const height = Math.max(200, Math.round(display.size.height * sf));
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width, height }
+  });
+  if (!sources || sources.length === 0) {
     if (hideMainWindow && targetWin && !targetWin.isDestroyed()) {
       targetWin.show();
       targetWin.focus();
     }
+    throw new Error('未能获取到桌面画面，请检查系统录屏权限');
+  }
+  const matched =
+    sources.find((s) => String(s.display_id) === String(display.id)) ||
+    sources[0];
+  const dataUrl = matched.thumbnail.toDataURL();
+  return { dataUrl, width, height, bounds: display.bounds, restoreMain: Boolean(hideMainWindow && wasVisible) };
+}
+
+function closeScreenshotOverlay(restoreMain = true) {
+  const shouldRestore = restoreMain && screenshotOverlayRestoreMain;
+  screenshotOverlayRestoreMain = false;
+  if (screenshotOverlayWin && !screenshotOverlayWin.isDestroyed()) {
+    try { screenshotOverlayWin.close(); } catch {}
+  }
+  screenshotOverlayWin = null;
+  if (shouldRestore && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.show();
+    mainWindow.focus();
   }
 }
+
+async function openDesktopScreenshotOverlay({ hideMainWindow = false, win = null } = {}) {
+  closeScreenshotOverlay(false);
+  const shot = await captureDesktopDisplay({ hideMainWindow, win });
+  screenshotOverlayRestoreMain = Boolean(shot.restoreMain);
+  const b = shot.bounds || { x: 0, y: 0, width: 1920, height: 1080 };
+  const ov = new BrowserWindow({
+    x: b.x,
+    y: b.y,
+    width: b.width,
+    height: b.height,
+    frame: false,
+    transparent: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    fullscreenable: false,
+    show: false,
+    backgroundColor: '#000000',
+    webPreferences: {
+      preload: path.join(__dirname, 'screenshot-overlay-preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false
+    }
+  });
+  ov.setAlwaysOnTop(true, 'screen-saver');
+  ov.setBounds(b);
+  screenshotOverlayWin = ov;
+  ov.on('closed', () => {
+    if (screenshotOverlayWin === ov) screenshotOverlayWin = null;
+  });
+  ov.webContents.once('did-finish-load', () => {
+    if (ov.isDestroyed()) return;
+    ov.webContents.send('screenshot-overlay:init', {
+      dataUrl: shot.dataUrl,
+      width: shot.width,
+      height: shot.height
+    });
+    ov.show();
+    ov.focus();
+  });
+  await ov.loadFile(path.join(__dirname, 'renderer', 'screenshot-overlay.html'));
+  return { ok: true, handledByOverlay: true };
+}
+
+ipcMain.handle('screenshot-overlay:close', () => {
+  closeScreenshotOverlay(true);
+  return true;
+});
+
+ipcMain.handle('screenshot-overlay:copy-close', (_, { dataUrl, width, height } = {}) => {
+  if (dataUrl) {
+    const img = nativeImage.createFromDataURL(dataUrl);
+    clipboard.writeImage(img);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('screenshot:desktop-captured', { dataUrl, width, height, copiedOnly: true });
+    }
+  }
+  closeScreenshotOverlay(true);
+  return true;
+});
+
+ipcMain.handle('screenshot-overlay:save-close', async (_, { dataUrl } = {}) => {
+  closeScreenshotOverlay(true);
+  if (!dataUrl) return { canceled: true };
+  const parentWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+  const shotsDir = getEffectiveScreenshotsDir();
+  const { canceled, filePath } = await dialog.showSaveDialog(parentWin, {
+    title: '保存截图',
+    defaultPath: path.join(shotsDir, `ORBIT截图-${Date.now()}.png`),
+    filters: [{ name: 'PNG 图片', extensions: ['png'] }]
+  });
+  if (canceled || !filePath) return { canceled: true };
+  const img = nativeImage.createFromDataURL(dataUrl);
+  fs.writeFileSync(filePath, img.toPNG());
+  return { canceled: false, filePath };
+});
 
 function registerGlobalScreenshotShortcuts(override = null) {
   const settings = vaultStore && vaultStore.getSettings ? vaultStore.getSettings() : {};
@@ -2123,14 +2217,7 @@ function registerGlobalScreenshotShortcuts(override = null) {
   registerOne('region', regionCombo, normRegion, async () => {
     try {
       const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
-      if (!win) return;
-      const isFocused = win.isFocused();
-      // 浏览器在后台时先直接抓当前屏幕原样画面，再把浏览器前置弹出选区标注（可完美截任意软件！）
-      const shot = await captureDesktopDisplay({ hideMainWindow: false, win });
-      if (win.isMinimized()) win.restore();
-      win.show();
-      win.focus();
-      win.webContents.send('screenshot:desktop-captured', { ...shot, fromBackground: !isFocused });
+      await openDesktopScreenshotOverlay({ hideMainWindow: false, win });
     } catch {}
   });
 
@@ -2148,7 +2235,7 @@ function registerGlobalScreenshotShortcuts(override = null) {
 
 handleTrusted('browser:capture-desktop', async (e, options = {}) => {
   const win = getSenderWindow(e);
-  return captureDesktopDisplay({ hideMainWindow: Boolean(options && options.hideMainWindow), win });
+  return openDesktopScreenshotOverlay({ hideMainWindow: Boolean(options && options.hideMainWindow), win });
 });
 
 handleTrusted('settings:sync-screenshot-shortcuts', (_, partial = {}) => {

@@ -8246,6 +8246,7 @@ async function captureDesktopScreenshot(hideMainWindow = false) {
   hideScreenshotPopover();
   try {
     const res = await api.captureDesktop({ hideMainWindow });
+    if (res && res.handledByOverlay) return;
     if (res && res.dataUrl) {
       openScreenshotInStudio(res.dataUrl, 'select');
     }
@@ -9785,7 +9786,13 @@ function bindEvents() {
   });
   if (api.onGlobalDesktopCapture) {
     api.onGlobalDesktopCapture((payload) => {
-      if (payload && payload.dataUrl) {
+      if (!payload || !payload.dataUrl) return;
+      if (payload.copiedOnly) {
+        state.latestScreenshotDataUrl = payload.dataUrl;
+        els.screenshotThumb.src = payload.dataUrl;
+        els.screenshotPreview.classList.remove('hidden');
+        showToast(`桌面截图已复制到剪贴板 (${payload.width}×${payload.height})`, 'success');
+      } else {
         openScreenshotInStudio(payload.dataUrl, 'select');
       }
     });
