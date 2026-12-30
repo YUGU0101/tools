@@ -2087,7 +2087,7 @@ async function openDesktopScreenshotOverlay({ hideMainWindow = false, win = null
     show: false,
     backgroundColor: '#000000',
     webPreferences: {
-      preload: path.join(__dirname, 'screenshot-overlay-preload.js'),
+      preload: path.join(__dirname, 'src', 'screenshot-overlay-preload.js'),
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false
