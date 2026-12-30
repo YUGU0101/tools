@@ -2384,7 +2384,7 @@ handleTrusted('browser:print-webview', async (_, wcId) => {
 });
 
 // 注入到 webview 主帧及所有子 iframe 主世界的打印拦截脚本（幂等、覆盖 PDF blob iframe / print-js / vue-print-nb / execCommand / 嵌套 iframe）
-const WEBVIEW_PRINT_BRIDGE_MAIN_WORLD = `
+const WEBVIEW_PRINT_BRIDGE_MAIN_WORLD = String.raw`
 (function () {
   var topWin = window;
   try { if (window.top && window.top.postMessage) topWin = window.top; } catch (e) {}

@@ -1607,7 +1607,7 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
 
   if (typeof webFrame === 'undefined' || !webFrame || typeof webFrame.executeJavaScript !== 'function') return;
 
-  const mainWorldHook = `
+  const mainWorldHook = String.raw`
     (function () {
       var topWin = window;
       try { if (window.top && window.top.postMessage) topWin = window.top; } catch (e) {}
