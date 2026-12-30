@@ -8937,7 +8937,7 @@ function bindEvents() {
     openBookmarkSmart(hoveredBookmark, { forceContainer: true });
     els.bmHoverCard.classList.add('hidden');
   });
-  els.btnHcNewtab.addEventListener('click', () => {
+  els.btnHcNewtab?.addEventListener('click', () => {
     if (!hoveredBookmark) return;
     createTab(hoveredBookmark.url);
     els.bmHoverCard.classList.add('hidden');

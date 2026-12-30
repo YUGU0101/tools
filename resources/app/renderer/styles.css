@@ -1382,14 +1382,14 @@ body.is-incognito #app {
   position: absolute;
   left: 76px;
   top: 120px;
-  width: 256px;
-  padding: 12px 13px;
-  border-radius: 15px;
+  width: 274px;
+  padding: 13px 14px;
+  border-radius: 16px;
   border: 1px solid var(--hairline-strong);
   z-index: 65;
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
   animation: popIn 0.14s cubic-bezier(0.22, 1, 0.36, 1);
 }
 .bm-hover-card.hidden {
@@ -1402,26 +1402,81 @@ body.is-incognito #app {
   gap: 8px;
 }
 .bm-hc-title {
-  font-size: 13px;
-  font-weight: 650;
+  font-size: 13.5px;
+  font-weight: 700;
   color: var(--text-primary);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
+}
+.bm-hc-icon-acts {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.bm-hc-ico-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.14s ease;
+}
+.bm-hc-ico-btn:hover {
+  background: var(--glass-input);
+  border-color: var(--hairline);
+  color: var(--text-primary);
+}
+.bm-hc-ico-btn.danger:hover {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.32);
+  color: #ef4444;
+}
+.bm-hc-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 .bm-hc-url {
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--text-muted);
-  word-break: break-all;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  white-space: nowrap;
   overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 1;
 }
 .bm-hc-actions {
-  display: flex;
-  gap: 5px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
   margin-top: 2px;
+}
+.bm-hc-actions .mini-btn {
+  height: 32px;
+  white-space: nowrap;
+  justify-content: center;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+.bm-hc-actions .mini-btn.container-btn {
+  background: rgba(168, 85, 247, 0.12);
+  border-color: rgba(168, 85, 247, 0.3);
+  color: #a855f7;
+}
+.bm-hc-actions .mini-btn.container-btn:hover {
+  background: rgba(168, 85, 247, 0.2);
+  border-color: rgba(168, 85, 247, 0.55);
 }
 
 /* iOS 风格 2x2 迷你预览毛玻璃文件夹图标 */
