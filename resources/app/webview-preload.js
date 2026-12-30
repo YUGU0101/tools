@@ -1,4 +1,4 @@
-const { ipcRenderer } = require('electron');
+const { ipcRenderer, webFrame } = require('electron');
 
 // 最近一次用户输入的凭据缓存（应对 SPA 登录成功后立刻卸载 DOM 或两步登录跨页）
 let lastTypedUsername = '';
@@ -1584,4 +1584,123 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
       }, 120);
     }
   });
+})();
+
+// ==================== 网页内打印桥接（解决 Electron <webview> 中 window.print / iframe.contentWindow.print 无反应） ====================
+(function installWebviewPrintBridge() {
+  if (typeof window === 'undefined' || typeof ipcRenderer === 'undefined' || !ipcRenderer || typeof webFrame === 'undefined' || !webFrame || typeof webFrame.executeJavaScript !== 'function') return;
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || data.__orbitPrintBridge !== true) return;
+    ipcRenderer.send('webview:print-request', {
+      isIframe: Boolean(data.isIframe),
+      html: typeof data.html === 'string' ? data.html : '',
+      baseUrl: typeof data.baseUrl === 'string' ? data.baseUrl : window.location.href
+    });
+  });
+
+  const mainWorldHook = `
+    (function () {
+      if (window.__orbitPrintBridgeInstalled) return;
+      window.__orbitPrintBridgeInstalled = true;
+
+      function emitPrint(isIframe, targetDoc) {
+        try {
+          var html = '';
+          if (isIframe && targetDoc && targetDoc.documentElement) {
+            html = '<!DOCTYPE html>' + targetDoc.documentElement.outerHTML;
+          }
+          window.postMessage({
+            __orbitPrintBridge: true,
+            isIframe: Boolean(isIframe),
+            html: html,
+            baseUrl: window.location.href
+          }, '*');
+        } catch (e) {}
+      }
+
+      // 1. 顶层 window.print() 桥接
+      window.print = function () {
+        emitPrint(false, null);
+      };
+
+      // 2. 同源 iframe.contentWindow.print() 桥接（适配 vue-print-nb / print-js / hiprint 等）
+      function patchIframeWindow(iframe) {
+        try {
+          var cw = iframe && iframe.contentWindow;
+          var cd = iframe && iframe.contentDocument;
+          if (!cw || !cd) return;
+          if (!cw.__orbitPrintPatched) {
+            cw.__orbitPrintPatched = true;
+            cw.print = function () {
+              emitPrint(true, iframe.contentDocument);
+            };
+          }
+          if (typeof cd.close === 'function' && !cd.__orbitClosePatched) {
+            cd.__orbitClosePatched = true;
+            var origFrameClose = cd.close.bind(cd);
+            cd.close = function () {
+              var res = origFrameClose();
+              try {
+                if (iframe.contentWindow) {
+                  iframe.contentWindow.__orbitPrintPatched = true;
+                  iframe.contentWindow.print = function () {
+                    emitPrint(true, iframe.contentDocument);
+                  };
+                }
+              } catch (e) {}
+              return res;
+            };
+          }
+        } catch (e) {}
+      }
+
+      function scanIframes(root) {
+        if (!root || !root.querySelectorAll) return;
+        var list = root.querySelectorAll('iframe');
+        for (var i = 0; i < list.length; i++) {
+          var f = list[i];
+          patchIframeWindow(f);
+          if (!f.__orbitPrintLoadBound) {
+            f.__orbitPrintLoadBound = true;
+            f.addEventListener('load', function () { patchIframeWindow(this); });
+          }
+        }
+      }
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', function () { scanIframes(document); }, { once: true });
+      } else {
+        scanIframes(document);
+      }
+
+      try {
+        var obs = new MutationObserver(function (mutations) {
+          for (var i = 0; i < mutations.length; i++) {
+            var added = mutations[i].addedNodes;
+            for (var j = 0; j < added.length; j++) {
+              var n = added[j];
+              if (!n || n.nodeType !== 1) continue;
+              if (n.tagName === 'IFRAME') {
+                patchIframeWindow(n);
+                if (!n.__orbitPrintLoadBound) {
+                  n.__orbitPrintLoadBound = true;
+                  n.addEventListener('load', function () { patchIframeWindow(this); });
+                }
+              } else if (n.querySelectorAll) {
+                scanIframes(n);
+              }
+            }
+          }
+        });
+        obs.observe(document.documentElement || document, { childList: true, subtree: true });
+      } catch (e) {}
+    })();
+  `;
+
+  try {
+    webFrame.executeJavaScript(mainWorldHook, false).catch(() => {});
+  } catch {}
 })();

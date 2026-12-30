@@ -851,10 +851,29 @@ function matchesCustomShortcut(input, comboStr) {
       });
 
       contents.setWindowOpenHandler(({ url, disposition }) => {
+        const rawUrl = String(url || '').trim();
+        // 放行 window.open('', '_blank') / about:blank 脚本动态弹窗（如网页打印预览、报表导出弹窗），继承当前容器会话
+        if (!rawUrl || /^about:blank$/i.test(rawUrl)) {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              width: 1024,
+              height: 760,
+              autoHideMenuBar: true,
+              webPreferences: {
+                session: contents.session,
+                contextIsolation: true,
+                sandbox: true,
+                nodeIntegration: false,
+                plugins: true
+              }
+            }
+          };
+        }
         const hostWin = getHostWin();
-        if (url && hostWin) {
+        if (rawUrl && hostWin) {
           hostWin.webContents.send('browser:open-new-tab', {
-            url,
+            url: rawUrl,
             background: disposition === 'background-tab',
             sourceWcId: contents.id
           });
@@ -2339,6 +2358,82 @@ handleTrusted('browser:print-webview', async (_, wcId) => {
       resolve({ success, failureReason: failureReason || '' });
     });
   });
+});
+
+// 接管网页内 JS 调用的 window.print() 与 iframe.contentWindow.print()（解决 Electron <webview> 内点击打印按钮无反应的问题）
+const lastWebviewPrintAt = new Map();
+ipcMain.on('webview:print-request', (event, payload) => {
+  const wc = event.sender;
+  if (!wc || wc.isDestroyed() || wc.getType() !== 'webview') return;
+
+  const now = Date.now();
+  const prev = lastWebviewPrintAt.get(wc.id) || 0;
+  if (now - prev < 1200) return;
+  lastWebviewPrintAt.set(wc.id, now);
+
+  const isIframe = Boolean(payload && payload.isIframe);
+  const rawHtml = payload && typeof payload.html === 'string' ? payload.html : '';
+  const rawBase = payload && typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '';
+
+  if (isIframe && rawHtml && rawHtml.length <= 15 * 1024 * 1024) {
+    // 剥离打印 DOM 中冗余的 <script>，避免重复请求 404 脚本或触发副作用；补齐 <base> 保留相对 CSS/图片路径
+    let cleanHtml = rawHtml.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
+    if (/^https?:\/\//i.test(rawBase) && !/<base\b/i.test(cleanHtml)) {
+      const safeBase = rawBase.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      if (/<head\b[^>]*>/i.test(cleanHtml)) {
+        cleanHtml = cleanHtml.replace(/<head\b[^>]*>/i, (m) => `${m}<base href="${safeBase}">`);
+      } else {
+        cleanHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><base href="${safeBase}"></head><body>${cleanHtml}</body></html>`;
+      }
+    }
+
+    const tmpFile = path.join(os.tmpdir(), `orbit-print-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.html`);
+    try {
+      fs.writeFileSync(tmpFile, cleanHtml, 'utf8');
+    } catch {
+      wc.print({ silent: false, printBackground: true }, () => {});
+      return;
+    }
+
+    const printWin = new BrowserWindow({
+      show: false,
+      width: 1024,
+      height: 768,
+      skipTaskbar: true,
+      webPreferences: {
+        session: wc.session,
+        contextIsolation: true,
+        sandbox: true,
+        nodeIntegration: false,
+        plugins: true
+      }
+    });
+
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearTimeout(guardTimer);
+      try { if (!printWin.isDestroyed()) printWin.close(); } catch {}
+      try { if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile); } catch {}
+    };
+    const guardTimer = setTimeout(cleanup, 120000);
+
+    printWin.webContents.once('did-finish-load', () => {
+      setTimeout(() => {
+        if (printWin.isDestroyed()) { cleanup(); return; }
+        printWin.webContents.print({ silent: false, printBackground: true }, () => {
+          cleanup();
+        });
+      }, 180);
+    });
+    printWin.webContents.once('did-fail-load', cleanup);
+    printWin.on('closed', cleanup);
+    printWin.loadFile(tmpFile).catch(cleanup);
+    return;
+  }
+
+  wc.print({ silent: false, printBackground: true }, () => {});
 });
 
 handleTrusted('clipboard:write-image-dataurl', (_, dataUrl) => {
