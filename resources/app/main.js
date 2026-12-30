@@ -2395,7 +2395,9 @@ ipcMain.on('webview:print-request', (event, payload) => {
       return;
     }
 
+    const hostWin = (wc.hostWebContents && BrowserWindow.fromWebContents(wc.hostWebContents)) || (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined);
     const printWin = new BrowserWindow({
+      parent: hostWin && !hostWin.isDestroyed() ? hostWin : undefined,
       show: false,
       width: 1024,
       height: 768,
@@ -2422,10 +2424,14 @@ ipcMain.on('webview:print-request', (event, payload) => {
     printWin.webContents.once('did-finish-load', () => {
       setTimeout(() => {
         if (printWin.isDestroyed()) { cleanup(); return; }
-        printWin.webContents.print({ silent: false, printBackground: true }, () => {
+        printWin.webContents.print({ silent: false, printBackground: true }, (success, failureReason) => {
+          if (!success && failureReason && failureReason !== 'cancelled' && !wc.isDestroyed()) {
+            // 若隐藏窗口被系统策略拒绝弹窗，自动回退为主 webview 打印，确保不静默失败
+            wc.print({ silent: false, printBackground: true }, () => {});
+          }
           cleanup();
         });
-      }, 180);
+      }, 220);
     });
     printWin.webContents.once('did-fail-load', cleanup);
     printWin.on('closed', cleanup);

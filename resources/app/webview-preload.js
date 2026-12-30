@@ -1621,51 +1621,80 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
         } catch (e) {}
       }
 
-      // 1. 顶层 window.print() 桥接
-      window.print = function () {
-        emitPrint(false, null);
-      };
-
-      // 2. 同源 iframe.contentWindow.print() 桥接（适配 vue-print-nb / print-js / hiprint 等）
-      function patchIframeWindow(iframe) {
+      function installOnWindow(win, isSubFrame) {
         try {
-          var cw = iframe && iframe.contentWindow;
-          var cd = iframe && iframe.contentDocument;
-          if (!cw || !cd) return;
-          if (!cw.__orbitPrintPatched) {
-            cw.__orbitPrintPatched = true;
-            cw.print = function () {
-              emitPrint(true, iframe.contentDocument);
+          if (!win || !win.document) return;
+          if (!win.__orbitPrintPatched) {
+            win.__orbitPrintPatched = true;
+            win.print = function () {
+              emitPrint(isSubFrame, win.document);
             };
           }
-          if (typeof cd.close === 'function' && !cd.__orbitClosePatched) {
-            cd.__orbitClosePatched = true;
-            var origFrameClose = cd.close.bind(cd);
-            cd.close = function () {
-              var res = origFrameClose();
-              try {
-                if (iframe.contentWindow) {
-                  iframe.contentWindow.__orbitPrintPatched = true;
-                  iframe.contentWindow.print = function () {
-                    emitPrint(true, iframe.contentDocument);
-                  };
+          var doc = win.document;
+          if (doc && typeof doc.execCommand === 'function' && !doc.__orbitExecPrintPatched) {
+            doc.__orbitExecPrintPatched = true;
+            var origExec = doc.execCommand.bind(doc);
+            doc.execCommand = function (cmd) {
+              if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
+                emitPrint(isSubFrame, doc);
+                return true;
+              }
+              return origExec.apply(doc, arguments);
+            };
+          }
+          if (doc && win.Document && win.Document.prototype && typeof win.Document.prototype.execCommand === 'function' && !win.Document.prototype.__orbitExecPrintPatched) {
+            win.Document.prototype.__orbitExecPrintPatched = true;
+            var origProtoExec = win.Document.prototype.execCommand;
+            win.Document.prototype.execCommand = function (cmd) {
+              if (typeof cmd === 'string' && cmd.toLowerCase() === 'print') {
+                emitPrint(this !== window.document, this);
+                return true;
+              }
+              return origProtoExec.apply(this, arguments);
+            };
+          }
+          if (win.HTMLIFrameElement && win.HTMLIFrameElement.prototype && !win.HTMLIFrameElement.prototype.__orbitCwPatched) {
+            var desc = Object.getOwnPropertyDescriptor(win.HTMLIFrameElement.prototype, 'contentWindow');
+            if (desc && typeof desc.get === 'function' && desc.configurable) {
+              win.HTMLIFrameElement.prototype.__orbitCwPatched = true;
+              var origCwGet = desc.get;
+              Object.defineProperty(win.HTMLIFrameElement.prototype, 'contentWindow', {
+                configurable: true,
+                enumerable: desc.enumerable,
+                get: function () {
+                  var cw = origCwGet.call(this);
+                  if (cw) installOnWindow(cw, true);
+                  return cw;
                 }
-              } catch (e) {}
+              });
+            }
+          }
+          if (isSubFrame && doc && typeof doc.close === 'function' && !doc.__orbitClosePatched) {
+            doc.__orbitClosePatched = true;
+            var origFrameClose = doc.close.bind(doc);
+            doc.close = function () {
+              var res = origFrameClose();
+              try { installOnWindow(win, true); } catch (e) {}
               return res;
             };
           }
         } catch (e) {}
       }
 
+      // 1. 顶层窗口与所有同源子 iframe 统一挂接 print() 与 execCommand('print')
+      installOnWindow(window, false);
+
       function scanIframes(root) {
         if (!root || !root.querySelectorAll) return;
         var list = root.querySelectorAll('iframe');
         for (var i = 0; i < list.length; i++) {
           var f = list[i];
-          patchIframeWindow(f);
+          try { if (f.contentWindow) installOnWindow(f.contentWindow, true); } catch (e) {}
           if (!f.__orbitPrintLoadBound) {
             f.__orbitPrintLoadBound = true;
-            f.addEventListener('load', function () { patchIframeWindow(this); });
+            f.addEventListener('load', function () {
+              try { if (this.contentWindow) installOnWindow(this.contentWindow, true); } catch (e) {}
+            });
           }
         }
       }
@@ -1684,10 +1713,12 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
               var n = added[j];
               if (!n || n.nodeType !== 1) continue;
               if (n.tagName === 'IFRAME') {
-                patchIframeWindow(n);
+                try { if (n.contentWindow) installOnWindow(n.contentWindow, true); } catch (e) {}
                 if (!n.__orbitPrintLoadBound) {
                   n.__orbitPrintLoadBound = true;
-                  n.addEventListener('load', function () { patchIframeWindow(this); });
+                  n.addEventListener('load', function () {
+                    try { if (this.contentWindow) installOnWindow(this.contentWindow, true); } catch (e) {}
+                  });
                 }
               } else if (n.querySelectorAll) {
                 scanIframes(n);
@@ -1700,7 +1731,14 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
     })();
   `;
 
-  try {
-    webFrame.executeJavaScript(mainWorldHook, false).catch(() => {});
-  } catch {}
+  function injectHook() {
+    try {
+      webFrame.executeJavaScript(mainWorldHook, false).catch(() => {});
+    } catch {}
+  }
+
+  injectHook();
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', injectHook, { once: true });
+  }
 })();
