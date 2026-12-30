@@ -3,6 +3,7 @@ const { ipcRenderer } = require('electron');
 // 最近一次用户输入的凭据缓存（应对 SPA 登录成功后立刻卸载 DOM 或两步登录跨页）
 let lastTypedUsername = '';
 const editedPasswords = new WeakSet();
+const knownPasswordInputs = new WeakSet();
 
 function rememberOriginUsername(user) {
   if (!user) return;
@@ -407,15 +408,22 @@ function isMaskedPlaceholderPassword(val) {
 
 function emitCapturedCredentials(scope) {
   if(!scope)return;
-  const fields=[...scope.querySelectorAll('input')].filter(el=>el.type==='password' && !el.disabled && !el.readOnly &&
+  const isPwEl = (el) =>
+    el.type === 'password' || (typeof knownPasswordInputs !== 'undefined' && knownPasswordInputs.has(el));
+  const fields=[...scope.querySelectorAll('input')].filter(el=>isPwEl(el) && !el.disabled && !el.readOnly &&
     isVisible(el) && !isOtpOrCaptchaField(el) && (scope.tagName==='FORM'?el.form===scope:true));
   const pw=fields.at(-1);
   if(!pw || !editedPasswords.has(pw) || !pw.value || isMaskedPlaceholderPassword(pw.value))return;
-  if(fields.length>1 && fields.at(-2).value!==pw.value && pw.autocomplete!=='new-password')return;
+  // 仅当存在明确的“确认密码”框且与前一个新密码不一致时拦截，允许“原密码 + 新密码”双框正常触发更新
+  if(fields.length>1 && fields.at(-2).value!==pw.value && pw.autocomplete!=='new-password'){
+    const meta=`${pw.name||''} ${pw.id||''} ${pw.placeholder||''}`.toLowerCase();
+    if(/confirm|repeat|again|retype|确认|重复|再次/.test(meta))return;
+  }
   const password=pw.value;
   const {usernameInput}=findLoginFields(scope);
   const username=usernameInput && scope.contains(usernameInput) && isVisible(usernameInput)
     ? usernameInput.value.trim() : getRememberedOriginUsername();
+  if(username && typeof rememberOriginUsername==='function')rememberOriginUsername(username);
   for(const el of fields)editedPasswords.delete(el);
   ipcRenderer.sendToHost('vault:credentials-captured', {
     url: window.location.href,
@@ -461,6 +469,7 @@ function attachListenersToDoc(doc) {
           const nextVal = cur.slice(0, start) + text + cur.slice(end);
           setNativeValue(target, nextVal);
           if (nextVal && isVisible(target) && !isOtpOrCaptchaField(target)) {
+            knownPasswordInputs.add(target);
             editedPasswords.add(target);
           }
           try {
@@ -477,24 +486,39 @@ function attachListenersToDoc(doc) {
   doc.addEventListener('input', e => {
     const el=e.target;
     if(!e.isTrusted || el?.tagName!=='INPUT' || isOtpOrCaptchaField(el))return;
-    if(el.type==='password'){
+    const isPw=el.type==='password' || (typeof knownPasswordInputs!=='undefined' && knownPasswordInputs.has(el));
+    if(isPw){
+      if(typeof knownPasswordInputs!=='undefined')knownPasswordInputs.add(el);
       if(el.value && isVisible(el))editedPasswords.add(el);
       else editedPasswords.delete(el);
-    }else if(el.autocomplete==='username' && el.value.trim())rememberOriginUsername(el.value.trim());
+    }else if(el.value && el.value.trim()){
+      const meta=`${el.autocomplete||''} ${el.name||''} ${el.id||''} ${el.placeholder||''}`.toLowerCase();
+      if(el.autocomplete==='username' || /user|account|login|phone|mobile|email|账号|帐号|用户名|工号|手机/.test(meta)){
+        if(typeof rememberOriginUsername==='function')rememberOriginUsername(el.value.trim());
+      }
+    }
   },true);
-  const scopeOf=el=>el.form || el.closest('form,[role="dialog"],.el-dialog,.ant-modal,.modal,.login,.login-box,.login-form') || doc.body;
+  const scopeOf=el=>el.form || el.closest?.('form,[role="dialog"],.el-dialog,.ant-modal,.modal,.login,.login-box,.login-form') || doc.body;
   doc.addEventListener('submit',e=>{
     if(e.isTrusted && e.target.tagName==='FORM')emitCapturedCredentials(e.target);
   },true);
   doc.addEventListener('keydown',e=>{
-    if(e.isTrusted && !e.isComposing && e.key==='Enter' && editedPasswords.has(e.target))emitCapturedCredentials(scopeOf(e.target));
+    if(!e.isTrusted || e.isComposing || e.key!=='Enter')return;
+    if(editedPasswords.has(e.target)){
+      emitCapturedCredentials(scopeOf(e.target));
+    }else if(e.target?.tagName==='INPUT'){
+      /* 填完图形验证码或账号后直接按回车提交登录 */
+      const sc=scopeOf(e.target);
+      if(sc && [...(sc.querySelectorAll?.('input')||[])].some(inp=>editedPasswords.has(inp)))emitCapturedCredentials(sc);
+    }
   },true);
   doc.addEventListener('click',e=>{
     if(!e.isTrusted)return;
-    const btn=e.target.closest?.('button,input[type="submit"],input[type="button"],[role="button"],a,.el-button,.ant-btn,[class*="btn"]');
+    const btn=e.target.closest?.('button,input[type="submit"],input[type="button"],[role="button"],a,.el-button,.ant-btn,[class*="btn"],[class*="login"],[class*="submit"]');
     if(!btn)return;
-    const label=(btn.innerText||btn.value||btn.getAttribute('aria-label')||'').replace(/\s/g,'');
-    if(/^(?:立即|确认|确定|安全|账号|密码|验证|一键)?(?:登录|登陆|进入系统|注册|创建账号|修改密码|重置密码|更改密码|连接|signin|signup|register|login|connect|continue|changepassword|resetpassword)$/i.test(label))
+    const label=(btn.innerText||btn.value||btn.getAttribute?.('aria-label')||'').replace(/[\s→➜➔>]+/g,'');
+    if(!label || label.length>16)return;
+    if(/^(?:立即|确认|确定|安全|账号|帐号|密码|验证|一键|用户|系统|管理员)?(?:登录|登陆|登录系统|进入系统|注册|创建账号|修改密码|重置密码|更改密码|更新密码|保存密码|确认修改|确定修改|提交|连接|下一步|signin|signup|register|login|connect|continue|next|submit|changepassword|resetpassword|updatepassword)$/i.test(label))
       emitCapturedCredentials(scopeOf(btn));
   },true);
 
@@ -532,6 +556,28 @@ function attachAllFrameListeners(rootDoc = document, visited = new Set()) {
 
 attachAllFrameListeners();
 
+// 监听动态插入的同源 iframe（如登录后弹出的修改密码弹窗 iframe）
+try {
+  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+    const frameObs = new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const node of m.addedNodes || []) {
+          if (!node || node.nodeType !== 1) continue;
+          if (node.tagName === 'IFRAME' || node.tagName === 'FRAME') {
+            attachAllFrameListeners(document);
+            return;
+          }
+          if (node.querySelector && node.querySelector('iframe, frame')) {
+            attachAllFrameListeners(document);
+            return;
+          }
+        }
+      }
+    });
+    frameObs.observe(document.documentElement, { childList: true, subtree: true });
+  }
+} catch {}
+
 
 
 // 接收宿主浏览器的填充指令（支持注册页多个密码框同时填充）
@@ -546,7 +592,7 @@ ipcRenderer.on('vault:fill', (_, payload) => {
   if (usernameInput && username) {
     actualUserEl = setNativeValue(usernameInput, username, { dispatchBlur: true }) || usernameInput;
     highlightFilled(actualUserEl);
-    lastTypedUsername = username;
+    rememberOriginUsername(username);
     filledAny = true;
   }
   if (password) {
@@ -644,11 +690,55 @@ function scheduleFrameHook() {
   frameHookTimer = setTimeout(() => {
     frameHookTimer = null;
     attachAllFrameListeners();
+
+// 监听动态插入的同源 iframe（如登录后弹出的修改密码弹窗 iframe）
+try {
+  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+    const frameObs = new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const node of m.addedNodes || []) {
+          if (!node || node.nodeType !== 1) continue;
+          if (node.tagName === 'IFRAME' || node.tagName === 'FRAME') {
+            attachAllFrameListeners(document);
+            return;
+          }
+          if (node.querySelector && node.querySelector('iframe, frame')) {
+            attachAllFrameListeners(document);
+            return;
+          }
+        }
+      }
+    });
+    frameObs.observe(document.documentElement, { childList: true, subtree: true });
+  }
+} catch {}
   }, 600);
 }
 
 window.addEventListener('DOMContentLoaded', () => {
   attachAllFrameListeners();
+
+// 监听动态插入的同源 iframe（如登录后弹出的修改密码弹窗 iframe）
+try {
+  if (typeof MutationObserver !== 'undefined' && document.documentElement) {
+    const frameObs = new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const node of m.addedNodes || []) {
+          if (!node || node.nodeType !== 1) continue;
+          if (node.tagName === 'IFRAME' || node.tagName === 'FRAME') {
+            attachAllFrameListeners(document);
+            return;
+          }
+          if (node.querySelector && node.querySelector('iframe, frame')) {
+            attachAllFrameListeners(document);
+            return;
+          }
+        }
+      }
+    });
+    frameObs.observe(document.documentElement, { childList: true, subtree: true });
+  }
+} catch {}
   scheduleReport();
   const observer = new MutationObserver(() => {
     scheduleFrameHook();
@@ -1221,7 +1311,7 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
   window.addEventListener('pagehide',stop);
 })();
 
-// ==================== 堡垒机 HTML5 远程桌面 (Guacamole / isomp-protocol) 自动尺寸重协商 ====================
+// ==================== 堡垒机 HTML5 远程桌面 (Guacamole / isomp-protocol) 视图增强与去黑边 ====================
 (() => {
   const isRemoteDesktopPage = () => /\/isomp-protocol\/|guacamole|webssh|rdp|vnc/i.test(location.href);
   const triggerResizeSync = () => {
@@ -1229,21 +1319,269 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
       window.dispatchEvent(new Event('resize'));
     } catch {}
   };
+
+  let fillActive = false;
+  let fillTarget = null;
+  let origStyles = null;
+  let currentZoomIdx = 0;
+  const ZOOM_STEPS = [1.0, 1.15, 1.25];
+
+  function findRdpDisplayTarget() {
+    const canvases = Array.from(document.querySelectorAll('canvas'));
+    let bestCanvas = null;
+    let bestArea = 0;
+    for (const c of canvases) {
+      const r = c.getBoundingClientRect();
+      const area = r.width * r.height;
+      if (area > bestArea && r.width >= 300 && r.height >= 200) {
+        bestArea = area;
+        bestCanvas = c;
+      }
+    }
+    if (!bestCanvas) return null;
+    // 向上寻找 Guacamole 的外层显示容器（通常含 display 类或包着多层 canvas）
+    let target = bestCanvas;
+    let cur = bestCanvas.parentElement;
+    for (let i = 0; i < 4 && cur && cur !== document.body; i++) {
+      const cls = String(cur.className || '').toLowerCase();
+      const id = String(cur.id || '').toLowerCase();
+      const r = cur.getBoundingClientRect();
+      if (
+        (cls.includes('display') || id.includes('display') || cur.querySelectorAll('canvas').length > 1) &&
+        r.width >= 300 &&
+        r.height >= 200
+      ) {
+        target = cur;
+        if (cls.includes('display') || id.includes('display')) break;
+      }
+      cur = cur.parentElement;
+    }
+    return target;
+  }
+
+  function applyFillScreen(enable) {
+    if (!enable) {
+      if (fillTarget && origStyles) {
+        fillTarget.style.transform = origStyles.transform;
+        fillTarget.style.transformOrigin = origStyles.transformOrigin;
+        fillTarget.style.transition = origStyles.transition;
+      }
+      fillActive = false;
+      fillTarget = null;
+      origStyles = null;
+      return false;
+    }
+    // 先复位以便测量真实渲染尺寸
+    if (fillTarget && origStyles) {
+      fillTarget.style.transform = origStyles.transform;
+      fillTarget.style.transformOrigin = origStyles.transformOrigin;
+    }
+    const target = findRdpDisplayTarget();
+    if (!target) return false;
+    const rect = target.getBoundingClientRect();
+    if (rect.width < 100 || rect.height < 100) return false;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const sx = vw / rect.width;
+    const sy = vh / rect.height;
+    origStyles = {
+      transform: target.style.transform || '',
+      transformOrigin: target.style.transformOrigin || '',
+      transition: target.style.transition || ''
+    };
+    fillTarget = target;
+    const baseTf = origStyles.transform && origStyles.transform !== 'none' ? `${origStyles.transform} ` : '';
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const dx = vw / 2 - cx;
+    const dy = vh / 2 - cy;
+    target.style.transition = 'transform 0.18s ease';
+    target.style.transformOrigin = 'center center';
+    target.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(${sx.toFixed(4)}, ${sy.toFixed(4)}) ${baseTf}`.trim();
+    fillActive = true;
+    return true;
+  }
+
+  function mountRdpToolbar() {
+    if (!isRemoteDesktopPage() || !document.body || document.getElementById('orbit-rdp-bar')) return;
+    const bar = document.createElement('div');
+    bar.id = 'orbit-rdp-bar';
+    bar.style.cssText = [
+      'position:fixed',
+      'top:0',
+      'left:50%',
+      'transform:translateX(-50%)',
+      'z-index:2147483646',
+      'display:flex',
+      'flex-direction:column',
+      'align-items:center',
+      'font-family:"Microsoft YaHei UI",system-ui,sans-serif',
+      'pointer-events:auto'
+    ].join(';');
+
+    const pill = document.createElement('div');
+    pill.style.cssText = [
+      'display:flex',
+      'align-items:center',
+      'gap:6px',
+      'padding:5px 10px',
+      'margin-top:6px',
+      'border-radius:999px',
+      'background:rgba(16,19,28,0.88)',
+      'border:1px solid rgba(255,255,255,0.16)',
+      'backdrop-filter:blur(10px)',
+      'box-shadow:0 8px 24px rgba(0,0,0,0.42)',
+      'color:#f1f5f9',
+      'font-size:12px',
+      'transition:opacity 0.2s ease, transform 0.2s ease',
+      'opacity:0',
+      'transform:translateY(-120%)',
+      'pointer-events:none'
+    ].join(';');
+
+    const handle = document.createElement('div');
+    handle.title = '悬停展开堡垒机画面调节条（全屏 / 去黑边 / 放大）';
+    handle.style.cssText = [
+      'width:56px',
+      'height:6px',
+      'margin-top:2px',
+      'border-radius:999px',
+      'background:rgba(255,255,255,0.36)',
+      'box-shadow:0 2px 6px rgba(0,0,0,0.4)',
+      'cursor:pointer',
+      'transition:all 0.18s ease'
+    ].join(';');
+
+    const mkBtn = (text, title) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = text;
+      b.title = title;
+      b.style.cssText = [
+        'border:1px solid rgba(255,255,255,0.14)',
+        'background:rgba(255,255,255,0.08)',
+        'color:#f8fafc',
+        'font-size:11.5px',
+        'font-weight:600',
+        'padding:4px 9px',
+        'border-radius:999px',
+        'cursor:pointer',
+        'white-space:nowrap'
+      ].join(';');
+      return b;
+    };
+
+    const btnZen = mkBtn('⛶ 沉浸全屏', '隐藏浏览器顶部标签栏和地址栏，释放更多高度');
+    const btnFill = mkBtn('↔ 铺满去黑边', '一键拉伸画布填满左右黑边（再点恢复原比例）');
+    const btnZoom = mkBtn('🔍 100%', '切换清晰度缩放（100% / 115% / 125%，鼠标零偏移）');
+    const btnSync = mkBtn('↻ 适配', '重新触发远程桌面尺寸同步');
+
+    btnZen.addEventListener('click', () => {
+      if (typeof ipcRenderer !== 'undefined' && ipcRenderer) {
+        ipcRenderer.sendToHost('rdp:toggle-zen');
+      }
+      setTimeout(() => {
+        triggerResizeSync();
+        if (fillActive) applyFillScreen(true);
+      }, 220);
+    });
+
+    btnFill.addEventListener('click', () => {
+      const next = !fillActive;
+      const ok = applyFillScreen(next);
+      btnFill.textContent = ok ? '↔ 还原比例' : '↔ 铺满去黑边';
+      btnFill.style.background = ok ? 'rgba(212,175,95,0.28)' : 'rgba(255,255,255,0.08)';
+      btnFill.style.borderColor = ok ? 'rgba(212,175,95,0.65)' : 'rgba(255,255,255,0.14)';
+    });
+
+    btnZoom.addEventListener('click', () => {
+      currentZoomIdx = (currentZoomIdx + 1) % ZOOM_STEPS.length;
+      const z = ZOOM_STEPS[currentZoomIdx];
+      btnZoom.textContent = `🔍 ${Math.round(z * 100)}%`;
+      if (typeof ipcRenderer !== 'undefined' && ipcRenderer) {
+        ipcRenderer.sendToHost('rdp:set-zoom', { zoom: z });
+      }
+      setTimeout(() => {
+        triggerResizeSync();
+        if (fillActive) applyFillScreen(true);
+      }, 150);
+    });
+
+    btnSync.addEventListener('click', () => {
+      triggerResizeSync();
+      if (fillActive) setTimeout(() => applyFillScreen(true), 180);
+    });
+
+    pill.appendChild(btnZen);
+    pill.appendChild(btnFill);
+    pill.appendChild(btnZoom);
+    pill.appendChild(btnSync);
+    bar.appendChild(handle);
+    bar.appendChild(pill);
+    document.body.appendChild(bar);
+
+    let hideTimer = null;
+    const showPill = () => {
+      clearTimeout(hideTimer);
+      pill.style.opacity = '1';
+      pill.style.transform = 'translateY(0)';
+      pill.style.pointerEvents = 'auto';
+      handle.style.opacity = '0.2';
+    };
+    const hidePill = () => {
+      clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        pill.style.opacity = '0';
+        pill.style.transform = 'translateY(-120%)';
+        pill.style.pointerEvents = 'none';
+        handle.style.opacity = '1';
+      }, 360);
+    };
+
+    bar.addEventListener('mouseenter', showPill);
+    bar.addEventListener('mouseleave', hidePill);
+    handle.addEventListener('click', showPill);
+
+    // 首次打开短暂展示 3.5 秒提示位置，随后自动收起为顶部细拉手
+    showPill();
+    hideTimer = setTimeout(() => {
+      pill.style.opacity = '0';
+      pill.style.transform = 'translateY(-120%)';
+      pill.style.pointerEvents = 'none';
+      handle.style.opacity = '1';
+    }, 3500);
+  }
+
+  window.addEventListener('resize', () => {
+    if (fillActive && isRemoteDesktopPage()) {
+      setTimeout(() => applyFillScreen(true), 80);
+    }
+  });
+
   if (typeof ipcRenderer !== 'undefined' && ipcRenderer && typeof ipcRenderer.on === 'function') {
     ipcRenderer.on('viewport:sync-size', () => {
       if (!isRemoteDesktopPage()) return;
       setTimeout(triggerResizeSync, 60);
-      setTimeout(triggerResizeSync, 320);
+      setTimeout(() => {
+        triggerResizeSync();
+        if (fillActive) applyFillScreen(true);
+      }, 320);
     });
   }
   window.addEventListener('load', () => {
     if (!isRemoteDesktopPage()) return;
-    setTimeout(triggerResizeSync, 350);
-    setTimeout(triggerResizeSync, 1000);
+    setTimeout(() => {
+      triggerResizeSync();
+      mountRdpToolbar();
+    }, 450);
+    setTimeout(triggerResizeSync, 1100);
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && isRemoteDesktopPage()) {
-      setTimeout(triggerResizeSync, 120);
+      setTimeout(() => {
+        triggerResizeSync();
+        if (fillActive) applyFillScreen(true);
+      }, 120);
     }
   });
 })();

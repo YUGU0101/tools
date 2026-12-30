@@ -19,6 +19,62 @@ const MULTI_PART_TLDS = new Set([
   'com.hk', 'com.tw', 'com.au', 'com.sg', 'co.kr', 'com.br'
 ]);
 
+const GENERIC_ENTRY_SEGMENTS = new Set([
+  'login', 'signin', 'sign-in', 'logout', 'signout', 'auth', 'oauth', 'oauth2', 'sso',
+  'index', 'home', 'main', 'default', 'portal', 'user', 'users', 'account', 'accounts',
+  'session', 'register', 'signup', 'sign-up', 'api', 'static', 'assets', 'public',
+  'page', 'pages', 'web', 'app'
+]);
+
+function isIpOrLocalHost(host) {
+  if (!host) return false;
+  return host === 'localhost' || /^\d{1,3}(\.\d{1,3}){3}$/.test(host) || host.includes(':');
+}
+
+function extractAppPrefix(pathname) {
+  const segs = String(pathname || '').split('/').filter(Boolean);
+  if (segs.length === 0) return '';
+  const first = segs[0].toLowerCase();
+  if (!first || first.includes('.') || GENERIC_ENTRY_SEGMENTS.has(first)) return '';
+  return `/${first}`;
+}
+
+function normalizeMatchScope(scope) {
+  return scope === 'app' || scope === 'origin' || scope === 'host' ? scope : '';
+}
+
+function parseSiteIdentity(inputUrl, matchScope = '') {
+  const scope = normalizeMatchScope(matchScope);
+  if (!inputUrl) {
+    return { host: '', port: '', hostPort: '', appPrefix: '', isIp: false, scope, effectiveScope: scope || 'origin', siteKey: '' };
+  }
+  let raw = String(inputUrl).trim();
+  if (!raw) {
+    return { host: '', port: '', hostPort: '', appPrefix: '', isIp: false, scope, effectiveScope: scope || 'origin', siteKey: '' };
+  }
+  if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(raw)) {
+    raw = 'https://' + raw;
+  }
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const isIp = isIpOrLocalHost(host);
+    const rawPort = parsed.port || '';
+    const isDefaultPort = (parsed.protocol === 'http:' && rawPort === '80') || (parsed.protocol === 'https:' && rawPort === '443');
+    const port = isDefaultPort ? '' : rawPort;
+    const hostPort = port ? `${host}:${port}` : host;
+    const appPrefix = extractAppPrefix(parsed.pathname);
+    const effectiveScope = scope || (appPrefix ? 'app' : 'origin');
+    const siteKey =
+      effectiveScope === 'host' ? host : effectiveScope === 'app' && appPrefix ? `${hostPort}${appPrefix}` : hostPort;
+    return { host, port, hostPort, appPrefix, isIp, scope, effectiveScope, siteKey };
+  } catch {
+    const host = normalizeHost(inputUrl);
+    const isIp = isIpOrLocalHost(host);
+    return { host, port: '', hostPort: host, appPrefix: '', isIp, scope, effectiveScope: scope || 'origin', siteKey: host };
+  }
+}
+
 function normalizeHost(inputUrl) {
   if (!inputUrl) return '';
   let raw = String(inputUrl).trim();
@@ -48,9 +104,12 @@ function getRootDomain(host) {
   return lastTwo;
 }
 
+let cachedFallbackKey = null;
 function getFallbackKey() {
+  if (cachedFallbackKey) return cachedFallbackKey;
   const seed = `${os.hostname()}|${os.userInfo().username}|VaultBrowser-LocalKey-v1`;
-  return crypto.scryptSync(seed, 'vault-browser-salt-2026', 32);
+  cachedFallbackKey = crypto.scryptSync(seed, 'vault-browser-salt-2026', 32);
+  return cachedFallbackKey;
 }
 
 function encryptText(plainText, safeStorageRef = electronSafeStorage) {
@@ -529,6 +588,7 @@ class VaultStore {
       ],
       webPanels: [
         { id: 'wp-deepseek', title: 'DeepSeek', url: 'https://chat.deepseek.com', icon: '🤖' },
+        { id: 'wp-workbuddy', title: 'WorkBuddy', url: 'https://www.codebuddy.cn/work', icon: '✨' },
         { id: 'wp-translate', title: '必应翻译', url: 'https://www.bing.com/translator', icon: '🌐' },
         { id: 'wp-wxfile', title: '微信传文件', url: 'https://filehelper.weixin.qq.com', icon: '📁' }
       ],
@@ -677,10 +737,25 @@ class VaultStore {
             Array.isArray(parsed.workspaces) && parsed.workspaces.length > 0
               ? parsed.workspaces
               : defState.workspaces,
-          webPanels:
-            Array.isArray(parsed.webPanels) && parsed.webPanels.length > 0
-              ? parsed.webPanels
-              : defState.webPanels,
+          webPanels: (() => {
+            const existing =
+              Array.isArray(parsed.webPanels) && parsed.webPanels.length > 0
+                ? [...parsed.webPanels]
+                : [...defState.webPanels];
+            const hasWb = existing.some(
+              (p) => p && (p.id === 'wp-workbuddy' || /workbuddy|codebuddy\.cn\/work/i.test(`${p.title || ''} ${p.url || ''}`))
+            );
+            if (!parsed.workbuddyPanelMigrated && !hasWb) {
+              existing.splice(Math.min(1, existing.length), 0, {
+                id: 'wp-workbuddy',
+                title: 'WorkBuddy',
+                url: 'https://www.codebuddy.cn/work',
+                icon: '✨'
+              });
+            }
+            return existing;
+          })(),
+          workbuddyPanelMigrated: true,
           zappedSelectors:
             parsed.zappedSelectors && typeof parsed.zappedSelectors === 'object' ? parsed.zappedSelectors : {},
           opsBoard:
@@ -892,26 +967,49 @@ class VaultStore {
   }
 
   matchAccountsByUrl(targetUrl) {
-    const host = normalizeHost(targetUrl);
-    if (!host) return [];
-    const root = getRootDomain(host);
+    const target = parseSiteIdentity(targetUrl);
+    if (!target.host) return [];
+    const root = getRootDomain(target.host);
 
     const exact = [];
-    const related = [];
+    const sameOrigin = [];
+    const relatedDomain = [];
+    const sameHostOtherPort = [];
 
     for (const acc of this.data.accounts) {
-      const accHost = normalizeHost(acc.url || acc.domain);
-      if (!accHost) continue;
-      if (accHost === host) {
-        exact.push({ ...acc, matchType: 'exact' });
-      } else if (getRootDomain(accHost) === root) {
-        related.push({ ...acc, matchType: 'domain' });
+      const accId = parseSiteIdentity(acc.url || acc.domain, acc.matchScope);
+      if (!accId.host) continue;
+
+      if (accId.scope === 'host') {
+        if (accId.host === target.host) {
+          exact.push({ ...acc, matchType: 'exact', siteKey: accId.siteKey });
+        }
+        continue;
+      }
+
+      if (accId.hostPort === target.hostPort) {
+        if (
+          accId.scope === 'origin' ||
+          !accId.appPrefix ||
+          !target.appPrefix ||
+          accId.appPrefix === target.appPrefix
+        ) {
+          exact.push({ ...acc, matchType: 'exact', siteKey: accId.siteKey });
+        } else {
+          sameOrigin.push({ ...acc, matchType: 'origin', siteKey: accId.siteKey });
+        }
+      } else if (accId.host === target.host) {
+        sameHostOtherPort.push({ ...acc, matchType: 'same-host', siteKey: accId.siteKey });
+      } else if (!target.isIp && !accId.isIp && getRootDomain(accId.host) === root) {
+        relatedDomain.push({ ...acc, matchType: 'domain', siteKey: accId.siteKey });
       }
     }
 
     exact.sort((a, b) => this._compareAccountOrder(a, b));
-    related.sort((a, b) => this._compareAccountOrder(a, b));
-    return [...exact, ...related];
+    sameOrigin.sort((a, b) => this._compareAccountOrder(a, b));
+    relatedDomain.sort((a, b) => this._compareAccountOrder(a, b));
+    sameHostOtherPort.sort((a, b) => this._compareAccountOrder(a, b));
+    return [...exact, ...sameOrigin, ...relatedDomain, ...sameHostOtherPort];
   }
 
   reorderAccount(sourceId, targetId) {
@@ -920,13 +1018,13 @@ class VaultStore {
     const dst = this.data.accounts.find((a) => a.id === targetId);
     if (!src || !dst) return false;
 
-    const srcHost = normalizeHost(src.url || src.domain);
-    const dstHost = normalizeHost(dst.url || dst.domain);
-    const sameSite = Boolean(srcHost && srcHost === dstHost);
+    const srcSite = parseSiteIdentity(src.url || src.domain, src.matchScope).siteKey;
+    const dstSite = parseSiteIdentity(dst.url || dst.domain, dst.matchScope).siteKey;
+    const sameSite = Boolean(srcSite && srcSite === dstSite);
 
-    // 优先在同网站分组内重排，确保组内顺序精准持久化且不影响其他网站
+    // 优先在同精细站点分组内重排，确保组内顺序精准持久化且不影响其他站点/端口
     const group = sameSite
-      ? this.data.accounts.filter((a) => normalizeHost(a.url || a.domain) === srcHost)
+      ? this.data.accounts.filter((a) => parseSiteIdentity(a.url || a.domain, a.matchScope).siteKey === srcSite)
       : [...this.data.accounts];
     group.sort((a, b) => this._compareAccountOrder(a, b));
 
@@ -949,14 +1047,23 @@ class VaultStore {
   }
 
   findAllMatchingCredentials(targetUrl, username) {
-    const host = normalizeHost(targetUrl);
-    const root = getRootDomain(host);
+    const target = parseSiteIdentity(targetUrl);
+    const root = getRootDomain(target.host);
     const user = String(username || '').trim().toLowerCase();
-    if (!host) return [];
+    if (!target.host) return [];
     return this.data.accounts.filter((acc) => {
-      const accHost = normalizeHost(acc.url || acc.domain);
-      const hostMatch = accHost === host || getRootDomain(accHost) === root;
-      return hostMatch && String(acc.username || '').trim().toLowerCase() === user;
+      if (String(acc.username || '').trim().toLowerCase() !== user) return false;
+      const accId = parseSiteIdentity(acc.url || acc.domain, acc.matchScope);
+      if (!accId.host) return false;
+      if (accId.scope === 'host') return accId.host === target.host;
+      if (accId.hostPort === target.hostPort) {
+        if (accId.scope === 'origin' || !accId.appPrefix || !target.appPrefix) return true;
+        return accId.appPrefix === target.appPrefix;
+      }
+      // 同 IP / 同主机不同端口严格隔离，不视为同一账号
+      if (accId.host === target.host) return false;
+      // 公网无自定义端口的同主域保持兼容
+      return !target.isIp && !accId.isIp && !target.port && !accId.port && getRootDomain(accId.host) === root;
     });
   }
 
@@ -977,6 +1084,8 @@ class VaultStore {
     const password = String(payload.password || '');
     const category = String(payload.category || '默认').trim() || '默认';
     const notes = String(payload.notes || '').trim();
+    const hasMatchScope = payload.matchScope !== undefined;
+    const matchScope = normalizeMatchScope(payload.matchScope);
     const hasTotpInput = payload.totpSecret !== undefined;
     const totpSecret = hasTotpInput ? extractTotpSecret(payload.totpSecret) : undefined;
     const totpMeta = normalizeTotpParams(
@@ -1003,6 +1112,7 @@ class VaultStore {
           password,
           category,
           notes,
+          ...(hasMatchScope ? { matchScope } : {}),
           ...(hasTotpInput ? { totpSecret } : {}),
           ...(hasTotpMetaInput
             ? {
@@ -1026,6 +1136,7 @@ class VaultStore {
         exactSame.url = url || exactSame.url;
         exactSame.category = category || exactSame.category;
         exactSame.notes = notes || exactSame.notes;
+        if (hasMatchScope) exactSame.matchScope = matchScope;
         if (hasTotpInput && totpSecret) exactSame.totpSecret = totpSecret;
         if (hasTotpMetaInput) {
           exactSame.totpPeriod = totpMeta.period;
@@ -1048,6 +1159,7 @@ class VaultStore {
       password,
       category,
       notes,
+      matchScope,
       totpSecret: totpSecret || '',
       totpPeriod: totpMeta.period,
       totpDigits: totpMeta.digits,
@@ -1100,7 +1212,7 @@ class VaultStore {
     }));
   }
 
-  addBookmark({ id, title, url, folder }) {
+  addBookmark({ id, title, url, folder, openInContainer }) {
     let cleanUrl = String(url || '').trim();
     if (!cleanUrl) return null;
     if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(cleanUrl)) {
@@ -1108,6 +1220,8 @@ class VaultStore {
     }
     const cleanFolder = String(folder || '常用').trim() || '常用';
     const cleanTitle = String(title || normalizeHost(cleanUrl) || cleanUrl).trim();
+    const hasContainerFlag = openInContainer !== undefined;
+    const containerFlag = Boolean(openInContainer);
 
     if (id) {
       const idx = this.data.bookmarks.findIndex((b) => b.id === id);
@@ -1116,7 +1230,8 @@ class VaultStore {
           ...this.data.bookmarks[idx],
           title: cleanTitle,
           url: cleanUrl,
-          folder: cleanFolder
+          folder: cleanFolder,
+          ...(hasContainerFlag ? { openInContainer: containerFlag } : {})
         };
         this.saveVault();
         return this.data.bookmarks[idx];
@@ -1127,6 +1242,7 @@ class VaultStore {
     if (existing) {
       existing.title = cleanTitle || existing.title;
       existing.folder = cleanFolder;
+      if (hasContainerFlag) existing.openInContainer = containerFlag;
       this.saveVault();
       return existing;
     }
@@ -1134,7 +1250,8 @@ class VaultStore {
       id: crypto.randomUUID(),
       title: cleanTitle,
       url: cleanUrl,
-      folder: cleanFolder
+      folder: cleanFolder,
+      openInContainer: containerFlag
     };
     this.data.bookmarks.push(bm);
     this.saveVault();
@@ -2748,6 +2865,8 @@ module.exports = {
   restoreRecoveryBackup,
   normalizeHost,
   getRootDomain,
+  parseSiteIdentity,
+  extractAppPrefix,
   maskAccount,
   generateTotp,
   extractTotpSecret,

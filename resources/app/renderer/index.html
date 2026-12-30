@@ -70,39 +70,25 @@
         <svg viewBox="0 0 20 20" fill="none"><path d="M10 4.5V15.5M4.5 10H15.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
       </button>
       <div class="container-btn-wrap">
-        <button id="btn-container-tab" class="container-tab-btn" title="打开容器隔离标签（同站多账号同时登录）">
+        <button id="btn-container-tab" class="container-tab-btn" title="新建独立多开容器标签（同站多账号完全隔离）">
           <svg viewBox="0 0 20 20" fill="none"><rect x="3.2" y="3.2" width="5.8" height="5.8" rx="1.6" stroke="currentColor" stroke-width="1.5"/><rect x="11" y="3.2" width="5.8" height="5.8" rx="1.6" stroke="currentColor" stroke-width="1.5"/><rect x="3.2" y="11" width="5.8" height="5.8" rx="1.6" stroke="currentColor" stroke-width="1.5"/><circle cx="13.9" cy="13.9" r="2.7" stroke="currentColor" stroke-width="1.5"/></svg>
-          <span>容器</span>
+          <span>独立多开</span>
         </button>
         <div id="container-popover" class="popover container-popover glass-panel hidden">
           <div class="popover-header">
-            <div class="popover-title">容器隔离标签</div>
+            <div class="popover-title">独立多开容器</div>
           </div>
           <div class="container-pop-body">
-            <button type="button" class="container-pick-btn" data-container-id="prod">
-              <span class="ct-dot" style="background:#ef4444;"></span>
-              <span class="ct-name">生产环境容器</span>
-              <span class="ct-tag">独立会话</span>
-            </button>
-            <button type="button" class="container-pick-btn" data-container-id="test">
-              <span class="ct-dot" style="background:#10b981;"></span>
-              <span class="ct-name">测试环境容器</span>
-              <span class="ct-tag">独立会话</span>
-            </button>
-            <button type="button" class="container-pick-btn" data-container-id="bank">
-              <span class="ct-dot" style="background:#3b82f6;"></span>
-              <span class="ct-name">第三方容器</span>
-              <span class="ct-tag">独立会话</span>
-            </button>
-            <button type="button" class="container-pick-btn" data-container-id="temp">
+            <button type="button" class="container-pick-btn" data-container-id="temp" data-use-current="1">
               <span class="ct-dot" style="background:#a855f7;"></span>
-              <span class="ct-name">独立多开容器</span>
-              <span class="ct-tag">每开一个独立登录</span>
+              <span class="ct-name">多开当前网页</span>
+              <span class="ct-tag">独立登录态</span>
             </button>
-            <label class="checkbox-label" style="margin-top:4px;font-size:11.5px;">
-              <input id="chk-container-current-url" type="checkbox" checked />
-              <span>在新容器中打开当前标签页网址</span>
-            </label>
+            <button type="button" class="container-pick-btn" data-container-id="temp" data-use-current="0">
+              <span class="ct-dot" style="background:#8b5cf6;"></span>
+              <span class="ct-name">新建空白独立容器</span>
+              <span class="ct-tag">纯净会话</span>
+            </button>
           </div>
         </div>
       </div>
@@ -288,6 +274,10 @@
               <input id="bm-pop-new-folder-input" type="text" placeholder="输入新分组名称，回车创建" maxlength="20" autocomplete="off" />
               <button type="button" id="btn-bm-pop-create-folder" class="btn-primary-sm">创建</button>
             </div>
+            <label class="checkbox-label" style="margin-top:2px;font-size:12px;">
+              <input id="bm-pop-container" type="checkbox" />
+              <span>默认在独立多开容器中打开</span>
+            </label>
             <div class="bm-pop-footer">
               <button type="button" id="btn-bm-pop-remove" class="btn-ghost-sm bm-pop-remove-btn hidden">移除收藏</button>
               <div class="bm-pop-footer-right">
@@ -445,7 +435,11 @@
       <div class="save-popup-body">
         <div class="save-popup-field">
           <label>名称 / 备注</label>
-          <input id="save-banner-note" type="text" placeholder="例如：个人号 / 工作号" />
+          <input id="save-banner-note" type="text" placeholder="例如：禅道 / 惠阳生产" />
+        </div>
+        <div class="save-popup-field">
+          <label>站点识别范围</label>
+          <select id="save-banner-scope" class="save-popup-select"></select>
         </div>
         <div class="save-popup-field">
           <label>账号</label>
@@ -489,6 +483,7 @@
         <div id="bm-hc-url" class="bm-hc-url">--</div>
         <div class="bm-hc-actions">
           <button id="btn-hc-open" class="mini-btn primary">打开</button>
+          <button id="btn-hc-container" class="mini-btn" title="在全新独立多开容器中打开（隔离登录态）">容器</button>
           <button id="btn-hc-newtab" class="mini-btn">新标签</button>
           <button id="btn-hc-edit" class="mini-btn">编辑</button>
           <button id="btn-hc-del" class="mini-btn danger">删除</button>
@@ -1175,6 +1170,10 @@
             <option value="工具"></option>
           </datalist>
         </div>
+        <label class="checkbox-label" style="margin-top:4px;font-size:12.5px;">
+          <input id="bm-open-container" type="checkbox" />
+          <span>默认在独立多开容器中打开（每次点击开启全新隔离会话）</span>
+        </label>
         <div class="modal-footer">
           <button type="button" id="btn-cancel-bookmark" class="btn-ghost">取消</button>
           <button type="submit" class="btn-primary">保存书签</button>
@@ -2908,6 +2907,7 @@
   <script src="instant-tools.js"></script>
   <script src="ops-toolbox.js"></script>
   <script src="ops-modules.js"></script>
+  <script src="red-panda.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

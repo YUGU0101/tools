@@ -239,6 +239,7 @@ const els = {
   bmHcFolder: $('bm-hc-folder'),
   bmHcUrl: $('bm-hc-url'),
   btnHcOpen: $('btn-hc-open'),
+  btnHcContainer: $('btn-hc-container'),
   btnHcNewtab: $('btn-hc-newtab'),
   btnHcEdit: $('btn-hc-edit'),
   btnHcDel: $('btn-hc-del'),
@@ -255,6 +256,7 @@ const els = {
   saveBannerTitle: $('save-banner-title'),
   saveBannerSub: $('save-banner-sub'),
   saveBannerNote: $('save-banner-note'),
+  saveBannerScope: $('save-banner-scope'),
   saveBannerUser: $('save-banner-user'),
   saveBannerPw: $('save-banner-pw'),
   btnBannerPwEye: $('btn-banner-pw-eye'),
@@ -396,6 +398,7 @@ const els = {
   bmTitle: $('bm-title'),
   bmUrl: $('bm-url'),
   bmFolder: $('bm-folder'),
+  bmOpenContainer: $('bm-open-container'),
   btnCancelBookmark: $('btn-cancel-bookmark'),
   folderModal: $('folder-modal'),
   folderModalTitle: $('folder-modal-title'),
@@ -790,6 +793,45 @@ function resolveNavigationInput(raw) {
   return engine(input);
 }
 
+const CLIENT_GENERIC_ENTRY_SEGMENTS = new Set([
+  'login', 'signin', 'sign-in', 'logout', 'signout', 'auth', 'oauth', 'oauth2', 'sso',
+  'index', 'home', 'main', 'default', 'portal', 'user', 'users', 'account', 'accounts',
+  'session', 'register', 'signup', 'sign-up', 'api', 'static', 'assets', 'public',
+  'page', 'pages', 'web', 'app'
+]);
+
+function parseSiteIdentityClient(inputUrl, matchScope = '') {
+  const scope = matchScope === 'app' || matchScope === 'origin' || matchScope === 'host' ? matchScope : '';
+  if (!inputUrl) {
+    return { host: '', port: '', hostPort: '', appPrefix: '', scope, effectiveScope: scope || 'origin', siteKey: '' };
+  }
+  let raw = String(inputUrl).trim();
+  if (!raw) {
+    return { host: '', port: '', hostPort: '', appPrefix: '', scope, effectiveScope: scope || 'origin', siteKey: '' };
+  }
+  if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:\/\//.test(raw)) {
+    raw = 'https://' + raw;
+  }
+  try {
+    const parsed = new URL(raw);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const rawPort = parsed.port || '';
+    const isDefaultPort = (parsed.protocol === 'http:' && rawPort === '80') || (parsed.protocol === 'https:' && rawPort === '443');
+    const port = isDefaultPort ? '' : rawPort;
+    const hostPort = port ? `${host}:${port}` : host;
+    const segs = String(parsed.pathname || '').split('/').filter(Boolean);
+    const first = segs.length > 0 ? segs[0].toLowerCase() : '';
+    const appPrefix = first && !first.includes('.') && !CLIENT_GENERIC_ENTRY_SEGMENTS.has(first) ? `/${first}` : '';
+    const effectiveScope = scope || (appPrefix ? 'app' : 'origin');
+    const siteKey =
+      effectiveScope === 'host' ? host : effectiveScope === 'app' && appPrefix ? `${hostPort}${appPrefix}` : hostPort;
+    return { host, port, hostPort, appPrefix, scope, effectiveScope, siteKey };
+  } catch {
+    const host = extractDomainLabel(inputUrl).toLowerCase();
+    return { host, port: '', hostPort: host, appPrefix: '', scope, effectiveScope: scope || 'origin', siteKey: host };
+  }
+}
+
 function extractDomainLabel(url) {
   try {
     return new URL(url).hostname.replace(/^www\./, '');
@@ -840,6 +882,7 @@ function createTab(url = '', options = {}) {
       ? `temp-orbit-container-${id}-${uniqueSession()}`
       : state.isIncognito ? `${state.partition}-container-${ctMeta.id}` : ctMeta.partition)
     : state.partition;
+  const isLazy = Boolean(options.lazyLoad && url && options.background);
   const tab = {
     id,
     workspaceId: options.workspaceId || state.activeWorkspaceId || 'ws-default',
@@ -849,10 +892,10 @@ function createTab(url = '', options = {}) {
     partition: tabPartition,
     customLabel: ctMeta ? String(options.customLabel || inherited?.customLabel || '').trim().slice(0, 16) : '',
     loggedInAccount: inherited?.loggedInAccount || '',
-    title: url ? extractDomainLabel(url) || '加载中...' : ctLabel ? `${ctLabel}容器` : '新标签页',
+    title: options.savedTitle || (url ? extractDomainLabel(url) || '加载中...' : ctLabel ? `${ctLabel}容器` : '新标签页'),
     url: url || '',
     favicon: '',
-    isLoading: Boolean(url),
+    isLoading: Boolean(url) && !isLazy,
     pinned: Boolean(options.pinned),
     hasPasswordField: false,
     hasUsernameField: false,
@@ -860,7 +903,7 @@ function createTab(url = '', options = {}) {
     autoRefreshMin: 0,
     autoRefreshNextAt: 0,
     lastActiveAt: Date.now(),
-    hibernated: false,
+    hibernated: isLazy,
     isAudible: false,
     isMuted: false,
     darkReader: false,
@@ -882,7 +925,7 @@ function createTab(url = '', options = {}) {
   } else {
     state.tabs.push(tab);
   }
-  if (url) {
+  if (url && !isLazy) {
     ensureTabWebview(tab, url);
   }
 
@@ -918,6 +961,7 @@ function ensureTabWebview(tab, targetUrl) {
   const wv = document.createElement('webview');
   wv.setAttribute('preload', state.webviewPreload);
   wv.setAttribute('allowpopups', 'true');
+  wv.setAttribute('plugins', '');
   wv.setAttribute('partition', tab.partition || state.partition);
   if (targetUrl) {
     wv.setAttribute('src', targetUrl);
@@ -1100,6 +1144,22 @@ function ensureTabWebview(tab, targetUrl) {
 
     if (channel === 'vault:peek-link' && payload.url) {
       openPeekModal(payload.url);
+      return;
+    }
+
+    if (channel === 'rdp:toggle-zen') {
+      toggleZenMode();
+      setTimeout(() => {
+        try { wv.send('viewport:sync-size'); } catch {}
+      }, 160);
+      return;
+    }
+
+    if (channel === 'rdp:set-zoom' && typeof payload.zoom === 'number') {
+      const z = Math.min(2.0, Math.max(0.5, payload.zoom));
+      tab.zoomFactor = z;
+      try { wv.setZoomFactor(z); } catch {}
+      if (tab.id === state.activeTabId) updateNavControls();
       return;
     }
 
@@ -1490,9 +1550,17 @@ function navigateActiveTab(rawInput) {
 }
 
 // 点击书签/运维文档卡片时的打开方式：始终新建标签页，不覆盖工作空间或当前网页
-function openBookmarkSmart(url) {
+function openBookmarkSmart(bmOrUrl, options = {}) {
+  const isObj = bmOrUrl && typeof bmOrUrl === 'object';
+  const url = isObj ? bmOrUrl.url : bmOrUrl;
   if (!url) return;
-  createTab(url);
+  const openInContainer = Boolean(options.forceContainer || (isObj && bmOrUrl.openInContainer));
+  if (openInContainer) {
+    createTab(url, { containerId: 'temp' });
+    showToast('已在独立多开容器中打开（登录态完全隔离）', 'success');
+  } else {
+    createTab(url);
+  }
 }
 
 function resolveSystemSiteName(tab) {
@@ -1571,15 +1639,22 @@ function renderTabs() {
         stackEl.setAttribute('role', 'button');
         stackEl.tabIndex = 0;
         const label = activeCt.customLabel || activeCt.loggedInAccount || resolveSystemSiteName(activeCt) || activeCt.containerName || '多开容器';
-        stackEl.title = `点击展开 ${containerTabs.length} 个独立容器扇形卡片`;
+        stackEl.title = `悬停或点击展开 ${containerTabs.length} 个独立多开容器扇形合集`;
         stackEl.innerHTML = `
           <span class="tcs-dot" style="background:${escapeHtml(activeCt.containerColor || '#a855f7')};"></span>
           <span class="tab-title">${escapeHtml(label)}</span>
           <span class="tcs-badge">${containerTabs.length}</span>
           <svg class="tcs-arrow" viewBox="0 0 12 12" fill="none"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></svg>
         `;
+        stackEl.addEventListener('mouseenter', () => {
+          scheduleOpenContainerFan();
+        });
+        stackEl.addEventListener('mouseleave', () => {
+          scheduleHideContainerFan();
+        });
         stackEl.addEventListener('click', (e) => {
           e.stopPropagation();
+          cancelContainerFanTimers();
           toggleContainerFanPanel();
         });
         stackEl.addEventListener('keydown', (e) => {
@@ -1718,6 +1793,51 @@ function renderTabs() {
       renderContainerFanPanel();
     }
   }
+}
+
+let containerFanOpenTimer = null;
+let containerFanHideTimer = null;
+
+function cancelContainerFanTimers() {
+  if (containerFanOpenTimer) {
+    clearTimeout(containerFanOpenTimer);
+    containerFanOpenTimer = null;
+  }
+  if (containerFanHideTimer) {
+    clearTimeout(containerFanHideTimer);
+    containerFanHideTimer = null;
+  }
+}
+
+function scheduleOpenContainerFan() {
+  if (containerFanHideTimer) {
+    clearTimeout(containerFanHideTimer);
+    containerFanHideTimer = null;
+  }
+  const panel = $('container-fan-panel');
+  if (panel && !panel.classList.contains('hidden')) return;
+  if (containerFanOpenTimer) clearTimeout(containerFanOpenTimer);
+  containerFanOpenTimer = setTimeout(() => {
+    containerFanOpenTimer = null;
+    if (getContainerTabs().length >= 2) {
+      toggleContainerFanPanel(true);
+    }
+  }, 110);
+}
+
+function scheduleHideContainerFan() {
+  if (containerFanOpenTimer) {
+    clearTimeout(containerFanOpenTimer);
+    containerFanOpenTimer = null;
+  }
+  if (containerFanHideTimer) clearTimeout(containerFanHideTimer);
+  containerFanHideTimer = setTimeout(() => {
+    containerFanHideTimer = null;
+    const panel = $('container-fan-panel');
+    if (!panel || panel.classList.contains('hidden')) return;
+    if (panel.querySelector('.cfan-rename-input')) return;
+    toggleContainerFanPanel(false);
+  }, 260);
 }
 
 function toggleContainerFanPanel(forceOpen = null) {
@@ -1955,7 +2075,8 @@ async function refreshCurrentSiteMatches() {
 
 function updateSiteVaultButton() {
   const tab = getActiveTab();
-  const count = state.matchedAccounts.length;
+  const primaryMatches = state.matchedAccounts.filter((a) => a.matchType !== 'same-host');
+  const count = primaryMatches.length;
   els.btnSiteVault.classList.toggle('has-matches', count > 0);
   els.btnSiteVault.classList.toggle('form-ready', count > 0 && Boolean(tab && tab.hasPasswordField));
 
@@ -2121,7 +2242,8 @@ function openAccountInNewTab(account) {
 
 function renderSitePopover() {
   const tab = getActiveTab();
-  const domain = tab && tab.url ? extractDomainLabel(tab.url) : '未打开网页';
+  const siteId = tab && tab.url ? parseSiteIdentityClient(tab.url) : null;
+  const domain = (siteId && siteId.siteKey) || (tab && tab.url ? extractDomainLabel(tab.url) : '未打开网页');
   els.popoverDomain.textContent = domain || '新标签页';
 
   if (!tab || !tab.url) {
@@ -2129,7 +2251,10 @@ function renderSitePopover() {
     return;
   }
 
-  if (state.matchedAccounts.length === 0) {
+  const primaryList = state.matchedAccounts.filter((a) => a.matchType !== 'same-host');
+  const otherPortList = state.matchedAccounts.filter((a) => a.matchType === 'same-host');
+
+  if (primaryList.length === 0 && otherPortList.length === 0) {
     els.popoverList.innerHTML = `
       <div class="empty-state">
         暂未保存 <strong>${escapeHtml(domain)}</strong> 的账号。<br/>
@@ -2140,28 +2265,39 @@ function renderSitePopover() {
   }
 
   els.popoverList.innerHTML = '';
-  for (const acc of state.matchedAccounts) {
-    const accSiteKey = String(acc.domain || extractDomainLabel(acc.url) || '').trim().toLowerCase();
-    const accSiteAlias = (state.vaultSiteAliases && state.vaultSiteAliases[accSiteKey]) || '';
+
+  const buildPopoverCard = (acc, isOtherPort = false) => {
+    const accId = parseSiteIdentityClient(acc.url || acc.domain, acc.matchScope);
+    const accSiteKey = String(acc.siteKey || accId.siteKey || acc.domain || extractDomainLabel(acc.url) || '').trim().toLowerCase();
+    const accSiteAlias =
+      (state.vaultSiteAliases && (state.vaultSiteAliases[accSiteKey] || state.vaultSiteAliases[accId.host])) || '';
     const initial = getInitialChar(acc.title, acc.url || acc.domain, acc.notes || accSiteAlias);
-    const displayTitle = totpCardTitle(acc, acc.title || acc.domain || extractDomainLabel(acc.url) || '未命名账号');
+    const displayTitle = totpCardTitle(acc, acc.title || accSiteKey || acc.domain || '未命名账号');
     const displayUser = acc.username || '（无用户名）';
+    const matchBadge =
+      acc.matchType === 'exact'
+        ? '精准匹配'
+        : acc.matchType === 'origin'
+        ? '同端口'
+        : acc.matchType === 'same-host'
+        ? (accId.port ? `:${accId.port}` : '其他端口')
+        : '同主域';
     const card = document.createElement('div');
-    card.className = 'account-card matched-site popover-acc-card';
-    card.draggable = true;
+    card.className = `account-card matched-site popover-acc-card ${isOtherPort ? 'is-other-port' : ''}`;
+    card.draggable = !isOtherPort;
     card.dataset.accId = acc.id;
     const codeOnly = isTotpOnlyAccount(acc);
     if (codeOnly) card.classList.add('totp-only');
     card.innerHTML = `
       <div class="acc-head-row">
-        <span class="acc-drag-handle" title="拖动调整显示顺序">⋮⋮</span>
+        ${acc.matchType === 'same-host' ? '' : '<span class="acc-drag-handle" title="拖动调整显示顺序">⋮⋮</span>'}
         <div class="acc-avatar matched">${escapeHtml(initial)}</div>
         <div class="acc-head-info">
           <div class="acc-primary-line">
             <span class="acc-user-main" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</span>
-            <span class="acc-match-dot">${acc.matchType === 'exact' ? '当前站点' : '同主域'}</span>
+            <span class="acc-match-dot ${acc.matchType === 'same-host' ? 'is-muted' : ''}">${acc.matchType === 'exact' ? '精准匹配' : acc.matchType === 'origin' ? '同端口' : acc.matchType === 'same-host' ? '其他端口' : '同主域'}</span>
           </div>
-          ${acc.notes ? `<div class="acc-sub-line" title="${escapeHtml(acc.notes)}">${escapeHtml(acc.notes)}</div>` : ''}
+          ${acc.notes ? `<div class="acc-sub-line" title="${escapeHtml(acc.notes)}">${escapeHtml(acc.notes)}</div>` : acc.matchType === 'same-host' && acc.siteKey ? `<div class="acc-sub-line" title="${escapeHtml(acc.siteKey)}">${escapeHtml(acc.siteKey)}</div>` : ''}
         </div>
       </div>
       ${codeOnly ? '' : `<div class="pop-cred-rows">
@@ -2184,8 +2320,11 @@ function renderSitePopover() {
         </div>
       </div>
       <div class="acc-card-actions single-row">
-        <button class="mini-btn primary grow" data-act="fill">一键填充</button>
-        <button class="mini-btn subtle" data-act="fill-submit">填充登录</button>
+        ${
+          acc.matchType === 'same-host'
+            ? '<button class="mini-btn subtle grow" data-act="open-port">打开该端口站点</button>'
+            : '<button class="mini-btn primary grow" data-act="fill">一键填充</button><button class="mini-btn subtle" data-act="fill-submit">填充登录</button>'
+        }
       </div>`}
     `;
 
@@ -2198,10 +2337,16 @@ function renderSitePopover() {
       card.querySelector('.pop-user-val').addEventListener('click', copyUser);
       card.querySelector('[data-act="copy-user"]').addEventListener('click', copyUser);
       card.querySelector('[data-act="copy-pass"]').addEventListener('click', () => copyAccountPasswordSafe(acc));
-      card.querySelector('[data-act="fill"]').addEventListener('click', () => fillAccountIntoActiveTab(acc, false));
-      card.querySelector('[data-act="fill-submit"]').addEventListener('click', () => fillAccountIntoActiveTab(acc, true));
+      if (isOtherPort) {
+        card.querySelector('[data-act="open-port"]')?.addEventListener('click', () => {
+          hideSitePopover();
+          openAccountInNewTab(acc);
+        });
+      } else {
+        card.querySelector('[data-act="fill"]').addEventListener('click', () => fillAccountIntoActiveTab(acc, false));
+        card.querySelector('[data-act="fill-submit"]').addEventListener('click', () => fillAccountIntoActiveTab(acc, true));
+      }
 
-      // 小眼睛查看明文密码（受主进程安全锁保护，10 秒后自动重新脱敏隐藏）
       const passValEl = card.querySelector('.pop-pass-val');
       const eyeBtn = card.querySelector('[data-act="toggle-pass"]');
       let hideTimer = null;
@@ -2253,48 +2398,83 @@ function renderSitePopover() {
       card.appendChild(createTotpRowElement(acc, true));
     }
 
-    // 支持在「当前网站账号」弹窗中直接拖拽排序，并与密码库双向同步
-    card.addEventListener('dragstart', (e) => {
-      state.draggingAccountId = acc.id;
-      card.classList.add('dragging');
-      if (e.dataTransfer) {
-        e.dataTransfer.effectAllowed = 'move';
-        e.dataTransfer.setData('text/plain', acc.id);
-      }
-    });
-    card.addEventListener('dragend', () => {
-      state.draggingAccountId = '';
-      card.classList.remove('dragging');
-      els.popoverList.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
-    });
-    card.addEventListener('dragover', (e) => {
-      if (!state.draggingAccountId || state.draggingAccountId === acc.id) return;
-      e.preventDefault();
-      card.classList.add('drag-over');
-    });
-    card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
-    card.addEventListener('drop', async (e) => {
-      e.preventDefault();
-      card.classList.remove('drag-over');
-      const srcId = state.draggingAccountId;
-      state.draggingAccountId = '';
-      if (!srcId || srcId === acc.id) return;
-      const res = await api.reorderAccount(srcId, acc.id);
-      if (res && res.needUnlock) {
-        openVaultLockModal('auto', async () => {
-          await api.reorderAccount(srcId, acc.id);
-          await refreshVaultData();
-          renderSitePopover();
-        });
-        return;
-      }
-      await refreshVaultData();
-      renderSitePopover();
-      showToast('已更新该站点账号顺序', 'success');
-    });
+    if (!isOtherPort) {
+      card.addEventListener('dragstart', (e) => {
+        state.draggingAccountId = acc.id;
+        card.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', acc.id);
+        }
+      });
+      card.addEventListener('dragend', () => {
+        state.draggingAccountId = '';
+        card.classList.remove('dragging');
+        els.popoverList.querySelectorAll('.drag-over').forEach((el) => el.classList.remove('drag-over'));
+      });
+      card.addEventListener('dragover', (e) => {
+        if (!state.draggingAccountId || state.draggingAccountId === acc.id) return;
+        e.preventDefault();
+        card.classList.add('drag-over');
+      });
+      card.addEventListener('dragleave', () => card.classList.remove('drag-over'));
+      card.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        card.classList.remove('drag-over');
+        const srcId = state.draggingAccountId;
+        state.draggingAccountId = '';
+        if (!srcId || srcId === acc.id) return;
+        const res = await api.reorderAccount(srcId, acc.id);
+        if (res && res.needUnlock) {
+          openVaultLockModal('auto', async () => {
+            await api.reorderAccount(srcId, acc.id);
+            await refreshVaultData();
+            renderSitePopover();
+          });
+          return;
+        }
+        await refreshVaultData();
+        renderSitePopover();
+        showToast('已更新该站点账号顺序', 'success');
+      });
+    }
 
-    els.popoverList.appendChild(card);
+    return card;
+  };
+
+  if (primaryList.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state compact';
+    empty.innerHTML = `暂未保存 <strong>${escapeHtml(domain)}</strong> 的专属账号`;
+    els.popoverList.appendChild(empty);
+  } else {
+    for (const acc of primaryList) {
+      els.popoverList.appendChild(buildPopoverCard(acc, false));
+    }
   }
+
+  if (otherPortList.length > 0) {
+    const foldWrap = document.createElement('div');
+    foldWrap.className = 'pop-other-ports-wrap';
+    const toggleBtn = document.createElement('button');
+    toggleBtn.type = 'button';
+    toggleBtn.className = 'pop-other-ports-toggle';
+    toggleBtn.textContent = `▸ 同 IP 其他端口还有 ${otherPortList.length} 个账号`;
+    const body = document.createElement('div');
+    body.className = 'pop-other-ports-body hidden';
+    for (const acc of otherPortList) {
+      body.appendChild(buildPopoverCard(acc, true));
+    }
+    toggleBtn.addEventListener('click', () => {
+      const opening = body.classList.contains('hidden');
+      body.classList.toggle('hidden', !opening);
+      toggleBtn.textContent = `${opening ? '▾' : '▸'} 同 IP 其他端口还有 ${otherPortList.length} 个账号`;
+    });
+    foldWrap.appendChild(toggleBtn);
+    foldWrap.appendChild(body);
+    els.popoverList.appendChild(foldWrap);
+  }
+
   refreshVisibleTotpBadges();
 }
 
@@ -2318,7 +2498,13 @@ function renderCategoryBar(allAccounts) {
 }
 
 function renderVaultList() {
-  const matchedIds = new Set(state.matchedAccounts.map((a) => a.id));
+  // 密码库抽屉处于收起状态时延迟构建大量卡片 DOM，打开抽屉时按需即时渲染，大幅加速冷启动
+  if (els.vaultDrawer && !els.vaultDrawer.classList.contains('open')) {
+    state.vaultListDirty = true;
+    return;
+  }
+  state.vaultListDirty = false;
+  const matchedIds = new Set(state.matchedAccounts.filter((a) => a.matchType !== 'same-host').map((a) => a.id));
   let filtered = state.accounts;
   if (state.activeCategory !== '全部') {
     filtered = filtered.filter((a) => (a.category || '默认') === state.activeCategory);
@@ -2334,15 +2520,16 @@ function renderVaultList() {
     return;
   }
 
-  // 按网站域名/IP 自动分组，每组内严格遵守后端排序（手动拖拽 sortOrder 优先）
+  // 按精细站点（主机 + 端口 + 应用后缀）自动分组，每组内严格遵守后端排序（手动拖拽 sortOrder 优先）
   const siteGroupsMap = new Map();
   for (const acc of filtered) {
-    const rawHost = String(acc.domain || extractDomainLabel(acc.url) || '').trim().toLowerCase();
-    const siteKey = rawHost || '未归类站点';
+    const accId = parseSiteIdentityClient(acc.url || acc.domain, acc.matchScope);
+    const rawSite = String(accId.siteKey || acc.domain || extractDomainLabel(acc.url) || '').trim().toLowerCase();
+    const siteKey = rawSite || '未归类站点';
     if (!siteGroupsMap.has(siteKey)) {
       siteGroupsMap.set(siteKey, {
         siteKey,
-        displayHost: rawHost || '未归类站点',
+        displayHost: rawSite || '未归类站点',
         hasMatched: false,
         latestTs: 0,
         items: []
@@ -2758,7 +2945,11 @@ const quietSavePrompts = new Map();
 const promptSalt = crypto.getRandomValues(new Uint32Array(4)).join('-');
 async function handleCredentialsCaptured(payload, tab) {
   if (state.isIncognito || !state.settings.autoSavePrompt || !payload?.password || tab.id !== state.activeTabId) return;
-  const data = JSON.stringify([promptSalt,new URL(payload.url).origin,payload.username,payload.password]);
+  const capturedSite =
+    typeof parseSiteIdentityClient === 'function'
+      ? parseSiteIdentityClient(payload.url)
+      : { host: '', port: '', hostPort: '', appPrefix: '', siteKey: '' };
+  const data = JSON.stringify([promptSalt, new URL(payload.url).origin, capturedSite.appPrefix || '', payload.username, payload.password]);
   const key = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(data)))).join('.');
   for (const [k, expiry] of quietSavePrompts) if (expiry <= Date.now()) quietSavePrompts.delete(k);
   if (quietSavePrompts.has(key) || state.pendingCapture) return;
@@ -2766,17 +2957,36 @@ async function handleCredentialsCaptured(payload, tab) {
   if (check.action === 'ignore' || check.action === 'unchanged' || state.pendingCapture ||
       quietSavePrompts.has(key) || tab.id !== state.activeTabId || !state.settings.autoSavePrompt) return;
 
-  const domain = extractDomainLabel(payload.url) || payload.url;
+  const domain = capturedSite.siteKey || extractDomainLabel(payload.url) || payload.url;
+  const pageTitle = String(payload.title || tab.title || '').trim();
+  const cleanTitle = pageTitle && !/^https?:\/\//i.test(pageTitle) ? pageTitle.slice(0, 40) : domain;
   state.pendingCapture = {
     promptKey: key,
     mode: check.action, // 'save' | 'update'
     existing: check.existing || null,
     url: payload.url,
-    title: payload.title || domain,
+    title: cleanTitle,
     domain,
+    siteIdentity: capturedSite,
     username: payload.username || '',
     password: payload.password
   };
+
+  if (els.saveBannerScope) {
+    const opts = [];
+    if (capturedSite.appPrefix) {
+      opts.push({ val: 'app', label: `精准应用 (${capturedSite.hostPort}${capturedSite.appPrefix})` });
+    }
+    opts.push({ val: 'origin', label: `主机 + 端口 (${capturedSite.hostPort || domain})` });
+    if (capturedSite.port || capturedSite.appPrefix) {
+      opts.push({ val: 'host', label: `仅主机 / 同 IP 通用 (${capturedSite.host || domain})` });
+    }
+    els.saveBannerScope.innerHTML = opts
+      .map((o) => `<option value="${escapeHtml(o.val)}">${escapeHtml(o.label)}</option>`)
+      .join('');
+    const defaultScope = check.existing?.matchScope || (capturedSite.appPrefix ? 'app' : 'origin');
+    els.saveBannerScope.value = opts.some((o) => o.val === defaultScope) ? defaultScope : opts[0].val;
+  }
 
   const bannerEyeOpenSvg =
     '<svg viewBox="0 0 16 16" fill="none" style="width:15px;height:15px;"><path d="M1.8 8C3.2 5.2 5.4 3.8 8 3.8C10.6 3.8 12.8 5.2 14.2 8C12.8 10.8 10.6 12.2 8 12.2C5.4 12.2 3.2 10.8 1.8 8Z" stroke="currentColor" stroke-width="1.35"/><circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.35"/></svg>';
@@ -2789,13 +2999,13 @@ async function handleCredentialsCaptured(payload, tab) {
   if (check.action === 'update') {
     els.saveBannerTitle.textContent = '检测到新密码，更新还是另存？';
     els.saveBannerSub.textContent = `${domain} · 如为堡垒机其他服务器请点“另存为新账号”`;
-    els.saveBannerNote.value = check.existing?.title || domain;
+    els.saveBannerNote.value = check.existing?.title || cleanTitle;
     els.btnBannerSave.textContent = '覆盖更新';
     els.btnBannerSaveNew.classList.remove('hidden');
   } else {
     els.saveBannerTitle.textContent = '是否保存此网站账号密码？';
     els.saveBannerSub.textContent = `${domain} · 密码与账号均可直接修改后保存`;
-    els.saveBannerNote.value = domain;
+    els.saveBannerNote.value = cleanTitle;
     els.btnBannerSave.textContent = '立即保存';
     els.btnBannerSaveNew.classList.add('hidden');
   }
@@ -2901,6 +3111,7 @@ async function requestOpenVaultDrawer() {
     updateVaultUnlockStatusText();
     els.vaultDrawer.classList.add('open');
     els.btnToggleVault.classList.add('active');
+    if (state.vaultListDirty) renderVaultList();
     return;
   }
   await openVaultLockModal('auto', () => {
@@ -2908,6 +3119,7 @@ async function requestOpenVaultDrawer() {
     updateVaultUnlockStatusText();
     els.vaultDrawer.classList.add('open');
     els.btnToggleVault.classList.add('active');
+    if (state.vaultListDirty) renderVaultList();
   });
 }
 
@@ -3180,7 +3392,7 @@ function showBookmarkFolderCard(folderName, items, anchorEl) {
     const meta = document.createElement('div');
     meta.className = 'bm-fc-item-meta';
     meta.innerHTML = `
-      <div class="bm-fc-item-title">${escapeHtml(bm.title || extractDomainLabel(bm.url))}</div>
+      <div class="bm-fc-item-title">${escapeHtml(bm.title || extractDomainLabel(bm.url))}${bm.openInContainer ? '<span class="bm-container-pill">容器</span>' : ''}</div>
       <div class="bm-fc-item-url">${escapeHtml(extractDomainLabel(bm.url) || bm.url)}</div>
     `;
     row.appendChild(meta);
@@ -3188,10 +3400,16 @@ function showBookmarkFolderCard(folderName, items, anchorEl) {
     const acts = document.createElement('div');
     acts.className = 'bm-fc-item-acts';
     acts.innerHTML = `
+      <button class="find-nav-btn" data-act="container" title="在独立多开容器中打开">⊞</button>
       <button class="find-nav-btn" data-act="newtab" title="新标签页打开">↗</button>
       <button class="find-nav-btn" data-act="edit" title="编辑书签">✎</button>
       <button class="find-nav-btn" data-act="del" title="删除书签">✕</button>
     `;
+    acts.querySelector('[data-act="container"]').addEventListener('click', (e) => {
+      e.stopPropagation();
+      hideAllBookmarkFlyouts();
+      openBookmarkSmart(bm, { forceContainer: true });
+    });
     acts.querySelector('[data-act="newtab"]').addEventListener('click', (e) => {
       e.stopPropagation();
       hideAllBookmarkFlyouts();
@@ -3216,7 +3434,7 @@ function showBookmarkFolderCard(folderName, items, anchorEl) {
     row.addEventListener('click', (e) => {
       hideAllBookmarkFlyouts();
       if (e.ctrlKey || e.metaKey) createTab(bm.url);
-      else openBookmarkSmart(bm.url);
+      else openBookmarkSmart(bm);
     });
     els.bmFcList.appendChild(row);
   }
@@ -3319,7 +3537,7 @@ function renderBookmarksSidebar() {
 
   for (const bm of pinnedItems) {
     const btn = document.createElement('button');
-    btn.className = `dock-bm-btn ${activeUrl && activeUrl === bm.url ? 'active-url' : ''}`;
+    btn.className = `dock-bm-btn ${activeUrl && activeUrl === bm.url ? 'active-url' : ''} ${bm.openInContainer ? 'is-container-bm' : ''}`;
     btn.dataset.bmId = bm.id;
     btn.dataset.bmUrl = bm.url;
     btn.draggable = true;
@@ -3359,7 +3577,7 @@ function renderBookmarksSidebar() {
     btn.addEventListener('click', (e) => {
       hideAllBookmarkFlyouts();
       if (e.ctrlKey || e.metaKey) createTab(bm.url);
-      else openBookmarkSmart(bm.url);
+      else openBookmarkSmart(bm);
     });
     btn.addEventListener('auxclick', (e) => {
       if (e.button === 1) {
@@ -3534,6 +3752,9 @@ function updateOpsKpis() {
     els.opsKpiDocsSub.textContent = items.length > 0 ? `最近：${items[0].title}` : '支持微信群公告批量导入';
   }
   if (els.opsKpiTodos) els.opsKpiTodos.textContent = String(pendingTodos.length);
+  if (window.OrbitPanda && typeof window.OrbitPanda.updateTodoCount === 'function') {
+    window.OrbitPanda.updateTodoCount(pendingTodos.length);
+  }
   if (els.opsKpiTodosSub) {
     const doneCount = todos.length - pendingTodos.length;
     els.opsKpiTodosSub.textContent =
@@ -3756,82 +3977,49 @@ function computeWorkdayProgress() {
   };
 }
 
+function syncOrbitChillModeClasses(isChill) {
+  const mainEl = document.querySelector('.orbit-main');
+  if (mainEl) {
+    mainEl.classList.toggle('is-chill-mode', isChill);
+    mainEl.classList.toggle('is-docs-mode', !isChill);
+  }
+  if (window.OrbitPanda && typeof window.OrbitPanda.syncCornerNap === 'function') {
+    window.OrbitPanda.syncCornerNap(!isChill, () => {
+      state.opsActiveGroup = '__chill__';
+      state.opsPage = 1;
+      if (state.opsBatchMode) {
+        state.opsBatchMode = false;
+        state.opsSelectedIds.clear();
+      }
+      renderOpsGroupsAndCards();
+    });
+  }
+}
+
 function renderOrbitChillHome(container, groups, itemsCount) {
-  const today = new Date();
-  const daySeed = today.getFullYear() * 1000 + (today.getMonth() + 1) * 40 + today.getDate();
-  const qIdx = (daySeed + chillQuoteOffset) % ORBIT_CHILL_QUOTES.length;
-  const quote = ORBIT_CHILL_QUOTES[qIdx];
   const prog = computeWorkdayProgress();
+  const todoCount = Number(els.opsKpiTodos?.textContent || 0) || 0;
 
-  const good1 = ORBIT_ALMANAC_GOOD[daySeed % ORBIT_ALMANAC_GOOD.length];
-  const good2 = ORBIT_ALMANAC_GOOD[(daySeed + 3) % ORBIT_ALMANAC_GOOD.length];
-  const avoid1 = ORBIT_ALMANAC_AVOID[daySeed % ORBIT_ALMANAC_AVOID.length];
-
-  let lunarText = '';
-  let festText = '';
-  try {
-    const cal = window.VaultCalendar && window.VaultCalendar.getTodayInfo ? window.VaultCalendar.getTodayInfo() : null;
-    if (cal) {
-      lunarText = [cal.lunarDateText || cal.lunarText || '', cal.solarTerm || ''].filter(Boolean).join(' · ');
-      festText = cal.countdownText || cal.festivalCountdown || '';
-    }
-  } catch {}
-  if (!festText) {
-    festText = ($('nt-festival-countdown')?.textContent || '').trim();
+  if (window.OrbitPanda && typeof window.OrbitPanda.renderChillStage === 'function') {
+    window.OrbitPanda.renderChillStage(container, {
+      prog,
+      groups,
+      itemsCount,
+      todoCount,
+      onOpenTodos: () => {
+        if (typeof openOrbitQuickDrawer === 'function') openOrbitQuickDrawer('todos');
+      }
+    });
+    return;
   }
 
-  const firstDocGroup = groups[0] || '全部';
+  // 兜底：若模块未加载则展示极简语录
+  const today = new Date();
+  const daySeed = today.getFullYear() * 1000 + (today.getMonth() + 1) * 40 + today.getDate();
+  const quote = ORBIT_CHILL_QUOTES[(daySeed + chillQuoteOffset) % ORBIT_CHILL_QUOTES.length];
   const wrap = document.createElement('div');
   wrap.className = 'orbit-chill-home';
-  wrap.innerHTML = `
-    <div class="orbit-chill-quote-card">
-      <div class="orbit-chill-quote-head">
-        <span class="orbit-chill-tag">✨ ${escapeHtml(quote.tag)}</span>
-        <button type="button" class="orbit-chill-shuffle" id="btn-chill-next-quote" title="随机换一句轻松语录">↻ 换一句</button>
-      </div>
-      <div class="orbit-chill-quote-text">“${escapeHtml(quote.text)}”</div>
-    </div>
-
-    <div class="orbit-chill-grid">
-      <div class="orbit-chill-card">
-        <div class="orbit-chill-card-head">
-          <span class="orbit-chill-card-title">⏳ ${escapeHtml(prog.statusText)}</span>
-          ${festText ? `<span class="orbit-chill-fest-pill">${escapeHtml(festText)}</span>` : ''}
-        </div>
-        <div class="orbit-chill-prog-track">
-          <div class="orbit-chill-prog-fill" style="width:${prog.pct}%;"></div>
-        </div>
-        <div class="orbit-chill-card-sub">${escapeHtml(prog.remainText)}</div>
-      </div>
-
-      <div class="orbit-chill-card">
-        <div class="orbit-chill-card-head">
-          <span class="orbit-chill-card-title">🌿 今日轻黄历</span>
-          ${lunarText ? `<span class="orbit-chill-lunar">${escapeHtml(lunarText)}</span>` : ''}
-        </div>
-        <div class="orbit-chill-almanac">
-          <div class="orbit-alm-row"><span class="orbit-alm-badge good">宜</span><span>${escapeHtml(good1)} · ${escapeHtml(good2)}</span></div>
-          <div class="orbit-alm-row"><span class="orbit-alm-badge avoid">忌</span><span>${escapeHtml(avoid1)}</span></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="orbit-chill-foot-hint">
-      <span>需要查看工作资料时，点击上方分组标签即可一键切入（当前共 ${itemsCount} 篇在线文档）</span>
-      <button type="button" class="link-btn" id="btn-chill-goto-docs">直达「${escapeHtml(firstDocGroup)}」→</button>
-    </div>
-  `;
-
-  wrap.querySelector('#btn-chill-next-quote')?.addEventListener('click', () => {
-    chillQuoteOffset += 1;
-    renderOpsGroupsAndCards();
-  });
-  wrap.querySelector('#btn-chill-goto-docs')?.addEventListener('click', () => {
-    state.opsActiveGroup = firstDocGroup;
-    state.opsPage = 1;
-    renderOpsGroupsAndCards();
-  });
-
+  wrap.innerHTML = `<div class="orbit-chill-quote-text">“${escapeHtml(quote.text)}”</div>`;
   container.appendChild(wrap);
 }
 
@@ -3848,6 +4036,9 @@ function renderOpsGroupsAndCards() {
   if (state.opsActiveGroup !== '__chill__' && state.opsActiveGroup !== '全部' && !groups.includes(state.opsActiveGroup)) {
     state.opsActiveGroup = '__chill__';
   }
+
+  // 同步清爽轻享模式 / 文档模式布局类及角落打盹小红熊猫
+  syncOrbitChillModeClasses(state.opsActiveGroup === '__chill__');
 
   // 渲染顶部分组标签条（首个为「✨ 今日轻享」，点击其他标签切到对应在线文档）
   els.opsGroupTabs.innerHTML = '';
@@ -4590,12 +4781,14 @@ function openBookmarkModal(bm = null, defaultFolder = '常用') {
     els.bmTitle.value = bm.title || '';
     els.bmUrl.value = bm.url || '';
     els.bmFolder.value = bm.folder || '常用';
+    if (els.bmOpenContainer) els.bmOpenContainer.checked = Boolean(bm.openInContainer);
   } else {
     els.bookmarkModalTitle.textContent = '新建书签';
     els.bmId.value = '';
     els.bmTitle.value = tab && tab.url ? tab.title || extractDomainLabel(tab.url) : '';
     els.bmUrl.value = tab && tab.url ? tab.url : '';
     els.bmFolder.value = defaultFolder || '常用';
+    if (els.bmOpenContainer) els.bmOpenContainer.checked = Boolean(tab && tab.containerId);
   }
   els.bookmarkModal.classList.remove('hidden');
   els.bmTitle.focus();
@@ -6963,6 +7156,7 @@ function openPeekModal(url) {
   const wv = document.createElement('webview');
   wv.setAttribute('preload', state.webviewPreload);
   wv.setAttribute('allowpopups', 'true');
+  wv.setAttribute('plugins', '');
   wv.setAttribute('partition', tab.partition || state.partition);
   wv.setAttribute('src', url);
 
@@ -7521,6 +7715,7 @@ function ensureSplitWebview(initialUrl = 'https://www.bing.com') {
   const wv = document.createElement('webview');
   wv.setAttribute('preload', state.webviewPreload);
   wv.setAttribute('allowpopups', 'true');
+  wv.setAttribute('plugins', '');
   wv.setAttribute('partition', tab.partition || state.partition);
   wv.setAttribute('src', initialUrl);
 
@@ -8734,7 +8929,12 @@ function bindEvents() {
   });
   els.btnHcOpen.addEventListener('click', () => {
     if (!hoveredBookmark) return;
-    openBookmarkSmart(hoveredBookmark.url);
+    openBookmarkSmart(hoveredBookmark);
+    els.bmHoverCard.classList.add('hidden');
+  });
+  els.btnHcContainer?.addEventListener('click', () => {
+    if (!hoveredBookmark) return;
+    openBookmarkSmart(hoveredBookmark, { forceContainer: true });
     els.bmHoverCard.classList.add('hidden');
   });
   els.btnHcNewtab.addEventListener('click', () => {
@@ -8764,7 +8964,8 @@ function bindEvents() {
       id: els.bmId.value || undefined,
       title: els.bmTitle.value,
       url: els.bmUrl.value,
-      folder: els.bmFolder.value || '常用'
+      folder: els.bmFolder.value || '常用',
+      openInContainer: Boolean(els.bmOpenContainer && els.bmOpenContainer.checked)
     });
     closeBookmarkModal();
     await refreshBookmarks();
@@ -8777,6 +8978,7 @@ function bindEvents() {
   const bmPopForm = $('bm-pop-form');
   const bmPopTitle = $('bm-pop-title');
   const bmPopFolder = $('bm-pop-folder');
+  const bmPopContainer = $('bm-pop-container');
   const bmPopNewBtn = $('btn-bm-pop-new-folder');
   const bmPopNewRow = $('bm-pop-new-folder-row');
   const bmPopNewInput = $('bm-pop-new-folder-input');
@@ -8808,6 +9010,7 @@ function bindEvents() {
     if (bmPopHeading) bmPopHeading.textContent = existing ? '编辑收藏' : '收藏此网页';
     if (bmPopTitle) bmPopTitle.value = (existing && existing.title) || tab.title || extractDomainLabel(tab.url) || '';
     populateBookmarkPopoverFolders((existing && existing.folder) || '常用');
+    if (bmPopContainer) bmPopContainer.checked = existing ? Boolean(existing.openInContainer) : Boolean(tab.containerId);
     if (bmPopNewRow) bmPopNewRow.classList.add('hidden');
     if (bmPopNewInput) bmPopNewInput.value = '';
     if (bmPopRemoveBtn) bmPopRemoveBtn.classList.toggle('hidden', !existing);
@@ -8877,7 +9080,8 @@ function bindEvents() {
       id: bmPopEditingId || undefined,
       title,
       url: bmPopTargetTab.url,
-      folder
+      folder,
+      openInContainer: Boolean(bmPopContainer && bmPopContainer.checked)
     });
     bmPop?.classList.add('hidden');
     await refreshBookmarks();
@@ -9202,16 +9406,24 @@ function bindEvents() {
     });
     containerPopover.querySelectorAll('[data-container-id]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const cid = btn.getAttribute('data-container-id');
-        const useCur = Boolean($('chk-container-current-url')?.checked);
+        const cid = btn.getAttribute('data-container-id') || 'temp';
+        const useCur = btn.getAttribute('data-use-current') === '1';
         const curTab = getActiveTab();
         const targetUrl = useCur && curTab && curTab.url ? curTab.url : '';
         containerPopover.classList.add('hidden');
         createTab(targetUrl, { containerId: cid });
-        const meta = TAB_CONTAINERS[cid];
-        showToast(`已在「${meta ? meta.name : ''}独立容器」中打开标签页（Cookie 完全隔离）`, 'success');
+        showToast('已在「独立多开容器」中打开标签页（登录态完全隔离）', 'success');
       });
     });
+    const fanPanelEl = $('container-fan-panel');
+    if (fanPanelEl) {
+      fanPanelEl.addEventListener('mouseenter', () => {
+        cancelContainerFanTimers();
+      });
+      fanPanelEl.addEventListener('mouseleave', () => {
+        scheduleHideContainerFan();
+      });
+    }
     document.addEventListener('click', (e) => {
       if (!containerPopover.contains(e.target) && !btnContainerTab.contains(e.target)) {
         containerPopover.classList.add('hidden');
@@ -9724,12 +9936,14 @@ function bindEvents() {
       showToast('密码不能为空', 'error');
       return;
     }
+    const selectedScope = els.saveBannerScope ? els.saveBannerScope.value : '';
     if (cap.mode === 'update' && cap.existing) {
       await api.saveAccount({
         ...cap.existing,
         title,
         username: username || cap.existing.username,
         password: editedPassword,
+        matchScope: selectedScope,
         _fromCapture: true
       });
       showToast(`已更新「${title}」的密码`, 'success');
@@ -9739,6 +9953,7 @@ function bindEvents() {
         url: cap.url,
         username,
         password: editedPassword,
+        matchScope: selectedScope,
         category: '默认',
         _fromCapture: true
       });
@@ -9760,11 +9975,13 @@ function bindEvents() {
       showToast('密码不能为空', 'error');
       return;
     }
+    const selectedScope = els.saveBannerScope ? els.saveBannerScope.value : '';
     await api.saveAccount({
       title,
       url: cap.url,
       username,
       password: editedPassword,
+      matchScope: selectedScope,
       category: '默认'
     });
     state.pendingCapture = null;
@@ -11166,6 +11383,8 @@ async function init() {
       const wsExists = state.workspaces.some((w) => w.id === t.workspaceId);
       createTab(t.url, {
         background: idx > 0,
+        lazyLoad: idx > 0,
+        savedTitle: t.title || '',
         pinned: Boolean(t.pinned),
         workspaceId: wsExists ? t.workspaceId : state.activeWorkspaceId,
         containerId: t.containerId || '',

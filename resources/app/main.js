@@ -4,8 +4,16 @@ const path = require('path');
 const fs = require('fs');
 const tls = require('tls');
 const { pathToFileURL } = require('url');
-const QRCode = require('qrcode');
-const jsQR = require('jsqr');
+let _qrcodeMod = null;
+let _jsqrMod = null;
+function getQRCode() {
+  if (!_qrcodeMod) _qrcodeMod = require('qrcode');
+  return _qrcodeMod;
+}
+function getJsQR() {
+  if (!_jsqrMod) _jsqrMod = require('jsqr');
+  return _jsqrMod;
+}
 const { VaultStore, inspectRecoveryBackup, restoreRecoveryBackup, generateTotp, parseOtpMigrationUri } = require('./src/vault-store');
 const {
   getHardwareDeviceId,
@@ -385,7 +393,13 @@ function createWindow({ incognito = false } = {}) {
     if (String(url).split(/[?#]/)[0] !== localUi) event.preventDefault();
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-attach-webview', (event, prefs) => {
+  win.webContents.on('will-attach-webview', (event, prefs, params) => {
+    // 放行 Chromium 内置 PDF Viewer 等扩展内部 guest，避免强行覆写 preload 导致容器内嵌 PDF 白屏
+    const attachSrc = String((params && params.src) || '');
+    if (/^chrome-extension:\/\//i.test(attachSrc)) {
+      prefs.plugins = true;
+      return;
+    }
     // 永远不信任渲染器指定的 preload 或 Node 权限。
     prefs.preload = path.join(__dirname, 'webview-preload.js');
     prefs.nodeIntegration = false;
@@ -395,6 +409,7 @@ function createWindow({ incognito = false } = {}) {
     prefs.sandbox = true;
     prefs.webSecurity = true;
     prefs.allowRunningInsecureContent = false;
+    prefs.plugins = true;
   });
 
   win.__incognito = incognito;
@@ -660,10 +675,26 @@ app.whenReady().then(() => {
     }
   }
   attachDownloadHandler(session.defaultSession);
-  attachDownloadHandler(session.fromPartition('persist:vault-browser'));
   attachAdBlocker(session.defaultSession);
-  attachAdBlocker(session.fromPartition('persist:vault-browser'));
+  const mainSess = session.fromPartition('persist:vault-browser');
+  attachDownloadHandler(mainSess);
+  attachAdBlocker(mainSess);
   createWindow();
+
+  // 延迟 1.2 秒后台静默预热固定容器会话，不阻塞首屏窗口弹出（同时保障容器内嵌 PDF 正常初始化）
+  setTimeout(() => {
+    for (const partName of [
+      'persist:orbit-container-prod',
+      'persist:orbit-container-test',
+      'persist:orbit-container-bank'
+    ]) {
+      try {
+        const s = session.fromPartition(partName);
+        attachDownloadHandler(s);
+        attachAdBlocker(s);
+      } catch {}
+    }
+  }, 1200);
 
   // 冷启动若携带外部 http/https 链接（如作为系统默认浏览器被微信/钉钉唤起），页面就绪后自动在新标签页打开
   if (pendingLaunchUrls.length > 0 && mainWindow && !mainWindow.isDestroyed()) {
@@ -1046,7 +1077,17 @@ handleTrusted('vault:match-url', (_, url) => {
 });
 handleTrusted('vault:check-captured', (_, { url, username, password }) => {
   if (!password || /^[*•●·\u2022\u25CF\u00B7]{4,}$/.test(String(password).trim())) return { action: 'ignore' };
-  const matches = vaultStore.findAllMatchingCredentials(url, username);
+  const cleanUser = String(username || '').trim();
+  let matches = vaultStore.findAllMatchingCredentials(url, cleanUser);
+  // 若改密弹窗没有用户名输入框导致 username 为空，但当前精准站点已有账号，则自动关联提醒更新
+  if (matches.length === 0 && !cleanUser) {
+    const siteMatches = vaultStore
+      .matchAccountsByUrl(url)
+      .filter((a) => a.matchType === 'exact' && a.password);
+    if (siteMatches.length > 0) {
+      matches = siteMatches;
+    }
+  }
   if (matches.length === 0) {
     return { action: 'save' };
   }
@@ -1057,7 +1098,7 @@ handleTrusted('vault:check-captured', (_, { url, username, password }) => {
   const first = matches[0];
   return {
     action: 'update',
-    existing: { id: first.id, title: first.title, url: first.url, username: first.username, category: first.category, notes: first.notes }
+    existing: { id: first.id, title: first.title, url: first.url, username: first.username, category: first.category, notes: first.notes, matchScope: first.matchScope || '' }
   };
 });
 handleTrusted('vault:save', (_, payload) => {
@@ -1272,7 +1313,8 @@ function decodeQrFromNativeImage(img) {
     rgba[i + 2] = bgra[i];     // B
     rgba[i + 3] = bgra[i + 3]; // A
   }
-  const result = jsQR(rgba, width, height, { inversionAttempts: 'attemptBoth' });
+  const jsqrFn = getJsQR();
+  const result = jsqrFn(rgba, width, height, { inversionAttempts: 'attemptBoth' });
   if (result && result.data) {
     return result.data;
   }
@@ -1302,7 +1344,7 @@ function decodeQrFromNativeImage(img) {
         }
       }
     }
-    const retry = jsQR(bin, ow, oh, { inversionAttempts: 'dontInvert' });
+    const retry = jsqrFn(bin, ow, oh, { inversionAttempts: 'dontInvert' });
     if (retry && retry.data) return retry.data;
   }
 
@@ -1655,7 +1697,7 @@ handleTrusted('privacy:clear-data', async (_, { clearHistory, clearCache, clearC
 });
 
 handleTrusted('qr:generate', async (_, text) => {
-  return QRCode.toDataURL(String(text || ''), {
+  return getQRCode().toDataURL(String(text || ''), {
     width: 240,
     margin: 2,
     color: { dark: '#111827', light: '#ffffff' }
