@@ -127,8 +127,12 @@ test('生产/测试/第三方与独立多开容器保持正确的会话隔离', 
   assert.equal(new Set(fixed.map((tab) => tab.partition)).size, 3);
   assert.ok(fixed.every((tab) => tab.partition.startsWith('persist:orbit-container-')));
   assert.equal(new Set(temporary.map((tab) => tab.partition)).size, temporary.length);
-  assert.ok(temporary.every((tab) => !tab.partition.startsWith('persist:')));
+  // 非隐私独立多开容器使用独立 persist:orbit-temp-* 分区以保障 Chromium 内置 PDF Viewer 正常渲染（重启自动清理）
+  assert.ok(temporary.every((tab) => tab.partition.startsWith('persist:orbit-temp-')));
   assert.equal(h.createTab('').partition, 'persist:vault-browser');
+  const incog = createRendererHarness({ incognito: true });
+  const incogTemp = incog.createTab('', { containerId: 'temp' });
+  assert.ok(!incogTemp.partition.startsWith('persist:'));
 });
 
 test('容器空白页可以打开、休眠页可以唤醒、关闭后正确选择剩余标签', () => {

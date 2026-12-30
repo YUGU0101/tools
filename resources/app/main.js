@@ -400,6 +400,14 @@ function createWindow({ incognito = false } = {}) {
       prefs.plugins = true;
       return;
     }
+    // 提前初始化容器分区 session，确保新多开容器内嵌 PDF Viewer 与下载/拦截挂钩就绪
+    if (params && typeof params.partition === 'string' && params.partition) {
+      try {
+        const partSess = session.fromPartition(params.partition);
+        attachDownloadHandler(partSess);
+        attachAdBlocker(partSess);
+      } catch {}
+    }
     // 永远不信任渲染器指定的 preload 或 Node 权限。
     prefs.preload = path.join(__dirname, 'webview-preload.js');
     prefs.nodeIntegration = false;
@@ -679,7 +687,27 @@ app.whenReady().then(() => {
   const mainSess = session.fromPartition('persist:vault-browser');
   attachDownloadHandler(mainSess);
   attachAdBlocker(mainSess);
+
+  // 记录上次运行遗留的独立多开容器临时分区目录，启动 2.5 秒后后台静默清理（零冷启动耗时、零磁盘残留）
+  let staleTempPartitions = [];
+  const partitionsDir = path.join(app.getPath('userData'), 'Partitions');
+  try {
+    if (fs.existsSync(partitionsDir)) {
+      staleTempPartitions = fs.readdirSync(partitionsDir).filter((name) => /^orbit-temp-/i.test(name));
+    }
+  } catch {}
+
   createWindow();
+
+  if (staleTempPartitions.length > 0) {
+    setTimeout(() => {
+      for (const name of staleTempPartitions) {
+        try {
+          fs.rmSync(path.join(partitionsDir, name), { recursive: true, force: true });
+        } catch {}
+      }
+    }, 2500);
+  }
 
   // 延迟 400ms 注册全局截图快捷键（支持浏览器之外截屏 + 实时冲突检测）
   setTimeout(() => {

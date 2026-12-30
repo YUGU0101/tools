@@ -895,7 +895,7 @@ function createTab(url = '', options = {}) {
   const uniqueSession = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const tabPartition = ctMeta
     ? inherited?.partition || (isTempMulti
-      ? `temp-orbit-container-${id}-${uniqueSession()}`
+      ? (state.isIncognito ? `temp-orbit-container-${id}-${uniqueSession()}` : `persist:orbit-temp-${id}-${uniqueSession()}`)
       : state.isIncognito ? `${state.partition}-container-${ctMeta.id}` : ctMeta.partition)
     : state.partition;
   const isLazy = Boolean(options.lazyLoad && url && options.background);
