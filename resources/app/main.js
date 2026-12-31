@@ -2530,15 +2530,43 @@ const WEBVIEW_PRINT_BRIDGE_MAIN_WORLD = String.raw`
       if (!win || !win.document) return;
       var doc = win.document;
 
-      // 每次调用都强制刷新 win.print（防止 doc.open() 重置内部 DOMWindow 后回退为原生空函数）
+      // 每次调用都强制刷新 win.print 与 win.prompt（防止 doc.open() 重置内部 DOMWindow 后回退）
       win.print = function () {
         emitPrint(Boolean(isSubFrame || win !== topWin), win.document, win);
+      };
+      win.prompt = function (message, defaultValue) {
+        try {
+          var fn = (topWin && typeof topWin.__orbitSyncPrompt === 'function')
+            ? topWin.__orbitSyncPrompt
+            : (typeof win.__orbitSyncPrompt === 'function' ? win.__orbitSyncPrompt : null);
+          if (fn) {
+            return fn(
+              message === undefined || message === null ? '' : String(message),
+              defaultValue === undefined || defaultValue === null ? '' : String(defaultValue)
+            );
+          }
+        } catch (e) {}
+        return null;
       };
       if (win.Window && win.Window.prototype && !win.Window.prototype.__orbitProtoPrintPatched) {
         win.Window.prototype.__orbitProtoPrintPatched = true;
         win.Window.prototype.print = function () {
           var w = (this && this.document) ? this : win;
           emitPrint(Boolean(w !== topWin), w.document, w);
+        };
+        win.Window.prototype.prompt = function (message, defaultValue) {
+          try {
+            var fn = (topWin && typeof topWin.__orbitSyncPrompt === 'function')
+              ? topWin.__orbitSyncPrompt
+              : (this && typeof this.__orbitSyncPrompt === 'function' ? this.__orbitSyncPrompt : null);
+            if (fn) {
+              return fn(
+                message === undefined || message === null ? '' : String(message),
+                defaultValue === undefined || defaultValue === null ? '' : String(defaultValue)
+              );
+            }
+          } catch (e) {}
+          return null;
         };
       }
 
@@ -2806,6 +2834,76 @@ ipcMain.on('webview:print-request', (event, payload) => {
   }
 
   wc.print({ silent: false, printBackground: true }, () => {});
+});
+
+// ==================== 网页原生 window.prompt() 同步模态输入框支持（Electron 内核默认不支持 prompt） ====================
+let promptDialogSeq = 0;
+const pendingPromptDialogs = new Map();
+
+ipcMain.on('prompt-dialog:resolve', (ev, payload) => {
+  const reqId = payload && typeof payload.requestId === 'string' ? payload.requestId : '';
+  const entry = pendingPromptDialogs.get(reqId);
+  if (!entry || !ev.sender || ev.sender.id !== entry.dialogWcId) return;
+  entry.finish(payload.value === null || payload.value === undefined ? null : String(payload.value));
+});
+
+ipcMain.on('webview:prompt-sync', (event, payload) => {
+  const wc = event.sender;
+  if (!wc || wc.isDestroyed() || wc.getType() !== 'webview') {
+    event.returnValue = null;
+    return;
+  }
+
+  const origin = String((payload && payload.origin) || '').trim().slice(0, 120);
+  const message = String((payload && payload.message) || '').slice(0, 4000);
+  const defaultValue = String((payload && payload.defaultValue) || '').slice(0, 2000);
+  const requestId = `prompt-${++promptDialogSeq}-${Date.now()}`;
+
+  const hostWin = (wc.hostWebContents && BrowserWindow.fromWebContents(wc.hostWebContents)) || (mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined);
+  const lineEstimate = Math.max(2, message.split('\n').reduce((acc, line) => acc + Math.max(1, Math.ceil(line.length / 26)), 0));
+  const dialogHeight = Math.max(210, Math.min(410, 154 + lineEstimate * 22));
+
+  const pWin = new BrowserWindow({
+    parent: hostWin && !hostWin.isDestroyed() ? hostWin : undefined,
+    modal: Boolean(hostWin && !hostWin.isDestroyed()),
+    width: 460,
+    height: dialogHeight,
+    resizable: false,
+    minimizable: false,
+    maximizable: false,
+    skipTaskbar: true,
+    frame: false,
+    show: false,
+    backgroundColor: '#1f232c',
+    webPreferences: {
+      preload: path.join(__dirname, 'src', 'prompt-dialog-preload.js'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false
+    }
+  });
+
+  let settled = false;
+  const finish = (val) => {
+    if (settled) return;
+    settled = true;
+    pendingPromptDialogs.delete(requestId);
+    event.returnValue = val;
+    try { if (!pWin.isDestroyed()) pWin.close(); } catch {}
+  };
+
+  pendingPromptDialogs.set(requestId, { finish, dialogWcId: pWin.webContents.id });
+  wc.once('destroyed', () => finish(null));
+
+  pWin.webContents.once('did-finish-load', () => {
+    if (pWin.isDestroyed() || settled) return;
+    pWin.webContents.send('prompt-dialog:init', { requestId, origin, message, defaultValue });
+    pWin.show();
+    pWin.focus();
+  });
+  pWin.webContents.once('did-fail-load', () => finish(null));
+  pWin.on('closed', () => finish(null));
+  pWin.loadFile(path.join(__dirname, 'renderer', 'prompt-dialog.html')).catch(() => finish(null));
 });
 
 handleTrusted('clipboard:write-image-dataurl', (_, dataUrl) => {

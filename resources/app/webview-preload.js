@@ -1,4 +1,4 @@
-const { ipcRenderer, webFrame } = require('electron');
+const { ipcRenderer, webFrame, contextBridge } = require('electron');
 
 // 最近一次用户输入的凭据缓存（应对 SPA 登录成功后立刻卸载 DOM 或两步登录跨页）
 let lastTypedUsername = '';
@@ -1586,9 +1586,24 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
   });
 })();
 
-// ==================== 网页内打印桥接（解决 Electron <webview> 中 window.print / iframe.contentWindow.print 无反应） ====================
+// ==================== 网页内打印与 window.prompt() 桥接 ====================
 (function installWebviewPrintBridge() {
   if (typeof window === 'undefined' || typeof ipcRenderer === 'undefined' || !ipcRenderer) return;
+
+  // 暴露受限同步 prompt 通道给主世界（Electron 内核原生不支持 window.prompt，此处补齐同步阻塞输入弹窗）
+  if (typeof contextBridge !== 'undefined' && contextBridge && typeof contextBridge.exposeInMainWorld === 'function') {
+    try {
+      contextBridge.exposeInMainWorld('__orbitSyncPrompt', (message, defaultValue) => {
+        let origin = '';
+        try { origin = window.location.host || window.location.origin || ''; } catch {}
+        return ipcRenderer.sendSync('webview:prompt-sync', {
+          origin,
+          message: message === undefined || message === null ? '' : String(message),
+          defaultValue: defaultValue === undefined || defaultValue === null ? '' : String(defaultValue)
+        });
+      });
+    } catch {}
+  }
 
   // 接收顶层或任意嵌套子 iframe 发送的打印请求（含 PDF 字节流与 HTML 片段）并转发至主进程
   window.addEventListener('message', (event) => {
@@ -1745,11 +1760,39 @@ ipcRenderer.on('vault:toggle-zapper', (_, enable) => {
           win.print = function () {
             emitPrint(Boolean(isSubFrame || win !== topWin), win.document, win);
           };
+          win.prompt = function (message, defaultValue) {
+            try {
+              var fn = (topWin && typeof topWin.__orbitSyncPrompt === 'function')
+                ? topWin.__orbitSyncPrompt
+                : (typeof win.__orbitSyncPrompt === 'function' ? win.__orbitSyncPrompt : null);
+              if (fn) {
+                return fn(
+                  message === undefined || message === null ? '' : String(message),
+                  defaultValue === undefined || defaultValue === null ? '' : String(defaultValue)
+                );
+              }
+            } catch (e) {}
+            return null;
+          };
           if (win.Window && win.Window.prototype && !win.Window.prototype.__orbitProtoPrintPatched) {
             win.Window.prototype.__orbitProtoPrintPatched = true;
             win.Window.prototype.print = function () {
               var w = (this && this.document) ? this : win;
               emitPrint(Boolean(w !== topWin), w.document, w);
+            };
+            win.Window.prototype.prompt = function (message, defaultValue) {
+              try {
+                var fn = (topWin && typeof topWin.__orbitSyncPrompt === 'function')
+                  ? topWin.__orbitSyncPrompt
+                  : (this && typeof this.__orbitSyncPrompt === 'function' ? this.__orbitSyncPrompt : null);
+                if (fn) {
+                  return fn(
+                    message === undefined || message === null ? '' : String(message),
+                    defaultValue === undefined || defaultValue === null ? '' : String(defaultValue)
+                  );
+                }
+              } catch (e) {}
+              return null;
             };
           }
 
