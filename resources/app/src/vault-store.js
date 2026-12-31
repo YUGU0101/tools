@@ -626,7 +626,9 @@ class VaultStore {
         autoSavePrompt: true,
         vaultLockTimeoutMin: 15,
         restoreSession: false,
-        hibernateIdleMin: 15,
+        hibernateIdleMin: 0,
+        lazyRestoreTabs: false,
+        hibernateUserCustomized: false,
         adBlockEnabled: true,
         mouseGesturesEnabled: true,
         screenshotShortcut: 'Ctrl+Shift+X',
@@ -788,10 +790,18 @@ class VaultStore {
                   easels: Array.isArray(parsed.opsBoard.easels) ? parsed.opsBoard.easels : []
                 }
               : defState.opsBoard,
-          settings: {
-            ...defState.settings,
-            ...(parsed.settings || {})
-          },
+          settings: (() => {
+            const merged = {
+              ...defState.settings,
+              ...(parsed.settings || {})
+            };
+            // 一次性将历史默认 15 分钟自动休眠迁移为“不自动休眠”，用户手动调整过则完全保留
+            if (!parsed.hibernateDefaultOffMigrated && !merged.hibernateUserCustomized && Number(merged.hibernateIdleMin) === 15) {
+              merged.hibernateIdleMin = 0;
+            }
+            return merged;
+          })(),
+          hibernateDefaultOffMigrated: true,
           teamAuth: {
             ...defState.teamAuth,
             ...(parsed.teamAuth && typeof parsed.teamAuth === 'object' ? parsed.teamAuth : {})

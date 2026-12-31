@@ -79,6 +79,7 @@ const state = {
   certWarningHosts: new Set(),
   activeCategory: '全部',
   searchQuery: '',
+  sitePopoverQuery: '',
   bookmarkSearchQuery: '',
   collapsedFolders: new Set(),
   pendingCapture: null,
@@ -445,6 +446,11 @@ const els = {
   settingScreenshotAction: $('setting-screenshot-action'),
   settingAdblockEnabled: $('setting-adblock-enabled'),
   settingHibernateMin: $('setting-hibernate-min'),
+  settingLazyRestoreTabs: $('setting-lazy-restore-tabs'),
+  popoverSearchBar: $('popover-search-bar'),
+  popoverSearchInput: $('popover-search-input'),
+  popoverSearchCount: $('popover-search-count'),
+  btnPopoverSearchClear: $('btn-popover-search-clear'),
   settingLockTimeout: $('setting-lock-timeout'),
   settingClipboardClear: $('setting-clipboard-clear'),
   btnChangeVaultPw: $('btn-change-vault-pw'),
@@ -2286,14 +2292,17 @@ function renderSitePopover() {
   els.popoverDomain.textContent = domain || '新标签页';
 
   if (!tab || !tab.url) {
+    if (els.popoverSearchBar) els.popoverSearchBar.classList.add('hidden');
     els.popoverList.innerHTML = '<div class="empty-state">请先打开一个网页，即可查看并一键填充该站点的账号密码。</div>';
     return;
   }
 
-  const primaryList = state.matchedAccounts.filter((a) => a.matchType !== 'same-host');
-  const otherPortList = state.matchedAccounts.filter((a) => a.matchType === 'same-host');
+  const allPrimaryList = state.matchedAccounts.filter((a) => a.matchType !== 'same-host');
+  const allOtherPortList = state.matchedAccounts.filter((a) => a.matchType === 'same-host');
+  const totalCount = allPrimaryList.length + allOtherPortList.length;
 
-  if (primaryList.length === 0 && otherPortList.length === 0) {
+  if (totalCount === 0) {
+    if (els.popoverSearchBar) els.popoverSearchBar.classList.add('hidden');
     els.popoverList.innerHTML = `
       <div class="empty-state">
         暂未保存 <strong>${escapeHtml(domain)}</strong> 的账号。<br/>
@@ -2303,7 +2312,67 @@ function renderSitePopover() {
     return;
   }
 
+  const rawQuery = String(state.sitePopoverQuery || '').trim();
+  const tokens = rawQuery ? rawQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
+  const matchesQuery = (acc) => {
+    if (tokens.length === 0) return true;
+    const haystack = [
+      acc.username,
+      acc.title,
+      acc.notes,
+      acc.siteKey,
+      acc.domain,
+      acc.url,
+      acc.category
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return tokens.every((tk) => haystack.includes(tk));
+  };
+
+  const primaryList = allPrimaryList.filter(matchesQuery);
+  const otherPortList = allOtherPortList.filter(matchesQuery);
+  const matchedTotal = primaryList.length + otherPortList.length;
+
+  if (els.popoverSearchBar) {
+    els.popoverSearchBar.classList.remove('hidden');
+    if (els.popoverSearchInput && els.popoverSearchInput.value !== (state.sitePopoverQuery || '')) {
+      els.popoverSearchInput.value = state.sitePopoverQuery || '';
+    }
+    if (els.btnPopoverSearchClear) {
+      els.btnPopoverSearchClear.classList.toggle('hidden', !rawQuery);
+    }
+    if (els.popoverSearchCount) {
+      els.popoverSearchCount.textContent = rawQuery ? `${matchedTotal}/${totalCount}` : `${totalCount}条`;
+    }
+  }
+
   els.popoverList.innerHTML = '';
+
+  if (rawQuery && matchedTotal === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-state compact';
+    empty.innerHTML = `未找到包含「<strong>${escapeHtml(rawQuery)}</strong>」的账号`;
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.className = 'btn-ghost-sm';
+    resetBtn.style.marginTop = '8px';
+    resetBtn.textContent = '清空搜索';
+    resetBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.sitePopoverQuery = '';
+      if (els.popoverSearchInput) {
+        els.popoverSearchInput.value = '';
+        els.popoverSearchInput.focus();
+      }
+      renderSitePopover();
+    });
+    empty.appendChild(document.createElement('br'));
+    empty.appendChild(resetBtn);
+    els.popoverList.appendChild(empty);
+    return;
+  }
 
   const buildPopoverCard = (acc, isOtherPort = false) => {
     const accId = parseSiteIdentityClient(acc.url || acc.domain, acc.matchScope);
@@ -2495,12 +2564,13 @@ function renderSitePopover() {
   if (otherPortList.length > 0) {
     const foldWrap = document.createElement('div');
     foldWrap.className = 'pop-other-ports-wrap';
+    const autoExpand = Boolean(rawQuery);
     const toggleBtn = document.createElement('button');
     toggleBtn.type = 'button';
     toggleBtn.className = 'pop-other-ports-toggle';
-    toggleBtn.textContent = `▸ 同 IP 其他端口还有 ${otherPortList.length} 个账号`;
+    toggleBtn.textContent = `${autoExpand ? '▾' : '▸'} 同 IP 其他端口还有 ${otherPortList.length} 个账号`;
     const body = document.createElement('div');
-    body.className = 'pop-other-ports-body hidden';
+    body.className = `pop-other-ports-body ${autoExpand ? '' : 'hidden'}`;
     for (const acc of otherPortList) {
       body.appendChild(buildPopoverCard(acc, true));
     }
@@ -6684,7 +6754,8 @@ async function openSettingsModal(defaultTab = 'general') {
     }).catch(() => {});
   }
   if (els.settingAdblockEnabled) els.settingAdblockEnabled.checked = state.adBlockConfig.enabled !== false;
-  if (els.settingHibernateMin) els.settingHibernateMin.value = String(settings.hibernateIdleMin ?? 15);
+  if (els.settingHibernateMin) els.settingHibernateMin.value = String(settings.hibernateIdleMin ?? 0);
+  if (els.settingLazyRestoreTabs) els.settingLazyRestoreTabs.checked = Boolean(settings.lazyRestoreTabs);
   if (els.settingLockTimeout) els.settingLockTimeout.value = String(settings.vaultLockTimeoutMin ?? 15);
   if (els.settingClipboardClear) els.settingClipboardClear.value = String(settings.clipboardClearSec ?? 30);
   els.infoEncMode.textContent = info.encryptionMode;
@@ -7319,6 +7390,8 @@ function closeReaderMode() {
 
 function hideSitePopover() {
   els.siteVaultPopover.classList.add('hidden');
+  state.sitePopoverQuery = '';
+  if (els.popoverSearchInput) els.popoverSearchInput.value = '';
 }
 
 function hideDownloadsPopover() {
@@ -7458,9 +7531,9 @@ function renderAddressSuggestions(query) {
   els.addressSuggestions.classList.remove('hidden');
 }
 
-// 后台闲置标签页自动休眠释放内存（读取设置中的 hibernateIdleMin，0 表示关闭）
+// 后台闲置标签页自动休眠释放内存（读取设置中的 hibernateIdleMin，默认 0 表示关闭）
 function hibernateIdleTabs() {
-  const mins = Number(state.settings && state.settings.hibernateIdleMin !== undefined ? state.settings.hibernateIdleMin : 15);
+  const mins = Number(state.settings && state.settings.hibernateIdleMin !== undefined ? state.settings.hibernateIdleMin : 0);
   if (!Number.isFinite(mins) || mins <= 0) return;
   const IDLE_MS = mins * 60 * 1000;
   const now = Date.now();
@@ -9251,10 +9324,52 @@ function bindEvents() {
     const isHidden = els.siteVaultPopover.classList.contains('hidden');
     closeAllPopovers();
     if (isHidden) {
+      state.sitePopoverQuery = '';
+      if (els.popoverSearchInput) els.popoverSearchInput.value = '';
       renderSitePopover();
       els.siteVaultPopover.classList.remove('hidden');
+      if (els.popoverSearchInput && state.matchedAccounts.length > 1) {
+        setTimeout(() => els.popoverSearchInput.focus(), 20);
+      }
     }
   });
+  if (els.popoverSearchInput) {
+    els.popoverSearchInput.addEventListener('input', () => {
+      state.sitePopoverQuery = els.popoverSearchInput.value;
+      renderSitePopover();
+    });
+    els.popoverSearchInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        if (els.popoverSearchInput.value) {
+          state.sitePopoverQuery = '';
+          els.popoverSearchInput.value = '';
+          renderSitePopover();
+        } else {
+          hideSitePopover();
+        }
+      } else if (e.key === 'Enter') {
+        const q = String(state.sitePopoverQuery || '').trim();
+        if (!q) return;
+        const fillBtns = els.popoverList.querySelectorAll('.popover-acc-card:not(.is-other-port) [data-act="fill"]');
+        if (fillBtns.length === 1) {
+          e.preventDefault();
+          fillBtns[0].click();
+        }
+      }
+    });
+  }
+  if (els.btnPopoverSearchClear) {
+    els.btnPopoverSearchClear.addEventListener('click', (e) => {
+      e.stopPropagation();
+      state.sitePopoverQuery = '';
+      if (els.popoverSearchInput) {
+        els.popoverSearchInput.value = '';
+        els.popoverSearchInput.focus();
+      }
+      renderSitePopover();
+    });
+  }
   els.btnPopoverGen.addEventListener('click', openStrongPwModal);
   els.btnPopoverAdd.addEventListener('click', () => openAccountModal(null));
   document.addEventListener('click', (e) => {
@@ -10887,8 +11002,15 @@ function bindEvents() {
   if (els.settingHibernateMin) {
     els.settingHibernateMin.addEventListener('change', async () => {
       const mins = Number(els.settingHibernateMin.value) || 0;
-      state.settings = await api.updateSettings({ hibernateIdleMin: mins });
-      showToast(mins === 0 ? '已关闭后台标签自动休眠' : `后台标签闲置 ${mins} 分钟后将自动休眠省内存`, 'success');
+      state.settings = await api.updateSettings({ hibernateIdleMin: mins, hibernateUserCustomized: true });
+      showToast(mins === 0 ? '已关闭后台标签自动休眠（网页将保持常驻）' : `后台标签闲置 ${mins} 分钟后将自动休眠省内存`, 'success');
+    });
+  }
+  if (els.settingLazyRestoreTabs) {
+    els.settingLazyRestoreTabs.addEventListener('change', async () => {
+      const lazy = els.settingLazyRestoreTabs.checked;
+      state.settings = await api.updateSettings({ lazyRestoreTabs: lazy });
+      showToast(lazy ? '已开启：恢复历史标签页时后台标签保持休眠' : '已关闭：恢复历史标签页时直接加载全部网页', 'success');
     });
   }
   els.settingAutoSave.addEventListener('change', async () => {
@@ -11645,7 +11767,7 @@ async function init() {
       const wsExists = state.workspaces.some((w) => w.id === t.workspaceId);
       createTab(t.url, {
         background: idx > 0,
-        lazyLoad: idx > 0,
+        lazyLoad: idx > 0 && Boolean(state.settings && state.settings.lazyRestoreTabs),
         savedTitle: t.title || '',
         pinned: Boolean(t.pinned),
         workspaceId: wsExists ? t.workspaceId : state.activeWorkspaceId,
